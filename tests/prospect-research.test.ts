@@ -187,3 +187,14 @@ test('Different employer profiles remain distinct and size must match the live f
     assert.equal(result.companies.length, domain === site(0) ? 1 : 0);
   }
 });
+
+test('Employer size observations expire after 72 hours and reject future dates or unrelated profile URLs', () => {
+  const { currentEmployerIndex } = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
+  const checkedAt = '2026-11-30T12:00:00.000Z';
+  const row = { name: name(0), url: 'https://www.yourator.co/companies/buyer0', website: site(0), quote: '20 人' };
+  const data = { checkedAt, entries: [row] };
+  assert.ok(currentEmployerIndex(data, Date.parse(checkedAt)));
+  assert.equal(currentEmployerIndex(data, Date.parse(checkedAt) + 73 * 3600000), null);
+  assert.equal(currentEmployerIndex(data, Date.parse(checkedAt) - 1), null);
+  assert.equal(currentEmployerIndex({ ...data, entries: [{ ...row, url: site(0) }] }, Date.parse(checkedAt)), null);
+});
