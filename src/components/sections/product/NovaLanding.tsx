@@ -108,6 +108,18 @@ export default async function NovaLanding({ locale, pricing }: { locale: Locale;
     <section id="cases" className={s.section} aria-labelledby="evidence-heading">
       <Link className={s.reportBanner} href={path(REPORT_PAGE)}><span>{w("下載 2026 第四季台灣市場進入報告 →", "Download the Q4 2026 Taiwan Market Entry Report →")}</span><small>From visions to big impacts</small></Link>
       <div className={s.sectionHeading}><h2 id="evidence-heading">{w("願景很昂貴。", "Vision is expensive.")}<br /><span>{w("證據，不必昂貴。", "Evidence is not.")}</span></h2></div>
+      <div className={s.partners} role="group" aria-labelledby="partners-heading">
+        <h3 id="partners-heading">{w("曾合辦活動與合作的夥伴", "WHERE WE'VE HOSTED & PARTNERED")}</h3>
+        <ul className={s.partnerList}>
+          <li><Image src="/nova/partners/day1.webp" alt="day1 Taipei" width={682} height={373} className={s.partnerDay1} /></li>
+          <li><Image src="/nova/partners/second-space.webp" alt="Second Space" width={1500} height={200} /></li>
+          <li><Image src="/nova/partners/taiwan-startup-hub.webp" alt="Taiwan Startup Hub 新創基地" width={692} height={331} /></li>
+          <li><span>innopad</span></li>
+          <li><Image src="/nova/partners/tdna.webp" alt="Taiwan Digital Nomad Association 台灣數位遊牧者協會" width={281} height={108} /></li>
+          <li><span>HYPE <span className={s.partnerLight}>GVA</span></span></li>
+          <li><span className={s.partnerStockFeel}>股感 <span className={s.partnerLight}>StockFeel</span></span></li>
+        </ul>
+      </div>
       <div className={`${s.three} ${s.caseStats}`}>{caseStudies.map(c => <article key={c.name}>
         <div className={s.caseImage}><Image src={`/nova/cases/${c.image}.webp`} alt={w(`${c.name} 案例照片`, `${c.name} case study photo`)} fill sizes="(max-width: 767px) 100vw, 380px" className={s.casePhoto} /></div>
         <p className={s.eyebrow}>{c.label} · {c.name}</p><h3 className={s.caseNumber}>{c.metric}</h3><p className={s.caseSummary}>{c.summary}</p>

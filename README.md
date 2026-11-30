@@ -1,3 +1,7 @@
+# NOVA 官網合作夥伴區（2026-11-30）
+
+依 IMG_3211.PNG，在 `/product`、`/zh-tw/product` 的「Vision is expensive. Evidence is not.」標題與原三張案例照片之間，新增「WHERE WE'VE HOSTED & PARTNERED／曾合辦活動與合作的夥伴」。依示意順序放入 day1、Second Space、Taiwan Startup Hub、innopad、Taiwan Digital Nomad Association、HYPE GVA、股感 StockFeel。使用本次提供的四個 LOGO，裁去素材空白並轉為無損 WebP，以 CSS 灰階呈現；day1 原始 SVG 一併保留。尚未提供的 innopad、HYPE GVA、股感 StockFeel 使用示意中的品牌名稱，待原檔提供後替換，不自行生成 LOGO 或添加背書宣稱與未核對外連。電腦七欄、平板四欄、手機兩欄，保留原案例照片、數據、來源、其他頁面與 CMS 設定，不改資料庫或會員資料。「5 years roadmap 完成了」視為進度通知，沒有提供新規格，不自行修改路線圖功能。視覺驗收紀錄集中更新於本 README，不新增說明文件。
+
 # NOVA 會員首頁活動來源修正（2026-11-25）
 
 依 IMG_3107.PNG／IMG_3108.PNG 對照，會員首頁 Recent events 改讀 NOVA 官網社群區的 `novaLanding.community`，使用同一組三卡順序、雙語標題、內文、日期補充、Coming Soon 與圖片預設／後台覆寫。原先錯接的 Roll On `Event` 資料與網站活動仍保留，不寫入或搬動資料庫。View all／查看全部改導向對應語言的 `/product#community`，保留會員首頁既有卡片版型，不把公開網站整頁複製進後台。沿用既有 CMS getter 與 settings 標籤失效流程，後台儲存後兩處使用同一來源；讀取失敗於活動區顯示錯誤追蹤碼與重新載入，不拿預設活動冒充已同步，也不阻擋其餘首頁。中英文首頁、公開頁與 CMS 回歸 26 項、修改檔案 ESLint、pnpm build 通過，涵蓋後台文案／日期／圖片覆寫、暫無日期、錯誤追蹤及查看全部目的地。正式站只使用自建隱藏測試帳號，不動 Vivian 或其他會員資料、付款、寄信。
