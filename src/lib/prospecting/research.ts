@@ -135,7 +135,7 @@ async function collectPages(candidates: Shortlist[], urls: string[]) {
       const found = [source], links = [...source.html.matchAll(/href\s*=\s*["']([^"']{1,2000})["']/gi)].flatMap(m => { try { const u = new URL(m[1].replaceAll("&amp;", "&"), source.url).href; return official(u, website) && /about|contact|company|聯絡|關於|聯繫/i.test(u) ? [u] : []; } catch { return []; } });
       const extra = [...new Set([...(target !== website && target !== website + "/" ? [website] : []), ...links])].filter(u => u !== source.url).slice(0, 2);
       for (const url of extra) { const p = await readPublicPage(url, website); if (p) found.push(p); }
-      return found.map(p => { const plain = plainResearchText(p.html); return { company: c.name, website, url: p.url, text: plain.slice(0, 6000) + " " + plain.slice(-3000) + " " + [...plain.matchAll(/.{0,80}(?:employees|員工|成員|Taiwan|Taipei|台灣|臺灣|台北|地址|@).{0,120}/gi)].slice(0, 5).map(m => m[0]).join(" ") }; });
+      return found.map(p => { const plain = plainResearchText(p.html.replace(/<(nav|header)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")); return { company: c.name, website, url: p.url, text: plain.slice(0, 6000) + " " + plain.slice(-3000) + " " + [...plain.matchAll(/.{0,80}(?:employees|員工|成員|Taiwan|Taipei|台灣|臺灣|台北|地址|@).{0,120}/gi)].slice(0, 5).map(m => m[0]).join(" ") }; });
     })); pages.push(...batch.flat());
   }
   return pages;
@@ -170,8 +170,11 @@ export async function researchTick(order: ProspectingOrder, token: string) {
     const candidates = researchPool(cp.calls?.[`search${round}`]?.content || [], cp[`urls${round}`] as string[] || [], [...definition.exclude_domains, ...accepted.map(c => host(c.website))]);
     const storedPages = cp[`pages${round}`] as ResearchPage[] | undefined;
     const pages = storedPages?.length ? storedPages : await collectPages(candidates, cp[`urls${round}`] as string[] || []);
-    let textBudget = 50000;
-    for (const page of pages) { page.text = page.text.slice(0, Math.max(0, textBudget)); textBudget -= page.text.length; }
+    const domains = [...new Set(pages.map(p => p.website))];
+    for (const domain of domains) {
+      const group = pages.filter(p => p.website === domain), limit = Math.floor(50000 / domains.length / group.length);
+      for (const page of group) if (page.text.length > limit) page.text = page.text.slice(0, Math.floor(limit / 2)) + " " + page.text.slice(-Math.max(0, Math.ceil(limit / 2) - 1));
+    }
     await saveResearchCheckpoint(order.id, token, { [`pages${round}`]: pages });
     if (pages.length) {
       const keys = requiredChecks(criteria);
