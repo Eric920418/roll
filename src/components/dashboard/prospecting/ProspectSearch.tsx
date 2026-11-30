@@ -14,7 +14,7 @@ import { notifyPlanChanged } from "../PlanRefresh";
 type Snapshot = Awaited<ReturnType<typeof prospectSnapshot>>;
 type Order = Snapshot["orders"][number];
 const qualifiedPartialDelivery = (order: Order) => order.qualifiedOnly && order.status === "completed" && order.delivered > 0 && order.delivered < order.requested && order.verified === order.delivered;
-const deliveryShortfall = (order: Order) => order.status === "completed" && order.verified < order.requested || order.provider === researchProvider && order.qualifiedCount < order.requested;
+const deliveryShortfall = (order: Order) => order.status === "completed" && (order.verified < order.requested || order.provider === researchProvider && order.qualifiedCount < order.requested);
 type Selected = PublicProspect & { orderId: string };
 type StepContext = { step: string; market: string; description: string };
 const button = "inline-flex min-h-11 items-center justify-center rounded-xl border border-dark/25 px-4 py-2 text-sm font-semibold disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2";
@@ -149,7 +149,9 @@ export default function ProspectSearch({ userId, planId, active = true, onSelect
   useEffect(() => { if (!compact || !active) return; const reveal=()=>{ if(window.location.hash === "#prospects" && dialog.current && !dialog.current.open) openSearch(); }; reveal(); window.addEventListener("hashchange",reveal); return()=>window.removeEventListener("hashchange",reveal); }, [compact,active]);
   const Container = compact ? "dialog" : "div";
   const latestDelivery = data?.orders.find(order => order.status === 'completed' && order.companies.length > 0 && (!scoped || order.country === country && (!stepCountry || order.country === stepCountry) && order.description.trim() === description.trim()));
-  const shortfallLabel = (order: Order) => qualifiedPartialDelivery(order)
+  const shortfallLabel = (order: Order) => order.provider === researchProvider
+    ? zh ? `已完成 · 符合 ${order.qualifiedCount}／${order.requested} 家 · 待確認 ${order.pendingCount} 家` : `Completed · ${order.qualifiedCount} of ${order.requested} qualified · ${order.pendingCount} unconfirmed`
+    : qualifiedPartialDelivery(order)
     ? zh ? `已完成 · 合格 ${order.provider === researchProvider ? order.qualifiedCount : order.verified}／${order.requested} 家` : `Completed · ${order.provider === researchProvider ? order.qualifiedCount : order.verified} of ${order.requested} companies qualified`
     : zh ? `僅核對到 ${order.verified}／${order.requested} 家` : `Only ${order.verified} of ${order.requested} companies verified`;
   return <section aria-label={zh ? "找新公司" : "Find new companies"} className="min-w-0 space-y-5 rounded-2xl border border-dark/15 bg-white p-5 sm:p-6">

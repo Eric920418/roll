@@ -42,6 +42,12 @@ test('Research provider selection is explicit and QA-only rollout never enables 
  const config=load<typeof import('../src/lib/prospecting/research-config')>('src/lib/prospecting/research-config.ts');
  assert.equal(config.researchEnabled('qa-a'),true);assert.equal(config.researchEnabled('someone'),false);assert.equal(config.legacySubmissionsDisabled(),true);
 });
+test('Directories and social profiles can never become a named buyer website',()=>{
+ assert.equal(mod.researchBusinessSite('https://tracxn.com/d/companies/buyer'),false);
+ assert.equal(mod.researchBusinessSite('https://findit.sme.gov.tw/en/Startup/abc'),false);
+ assert.equal(mod.researchBusinessSite('https://www.linkedin.com/company/buyer'),false);
+ assert.equal(mod.researchBusinessSite('https://buyer.example.com'),true);
+});
 test('Durable research admission, paid checkpoints, unknown costs and qualification billing', {skip:!process.env.ROLL_REWARDS_TEST_DATABASE_URL},async t=>{
  const connectionString=process.env.ROLL_REWARDS_TEST_DATABASE_URL!;assert(new URL(connectionString).pathname.startsWith('/roll_rewards_qa'));
  const db=new PrismaClient({adapter:new PrismaPg({connectionString,max:6})});const users:string[]=[],orders:string[]=[];let calls=0, partial=false, crash=false, zero=false, countFailure=false;
