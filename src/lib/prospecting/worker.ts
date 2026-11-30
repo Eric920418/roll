@@ -174,7 +174,9 @@ async function processOrder(order: ProspectingOrder, token: string) {
     const result = await researchTick(order, token);
     if (result) await completeResearch(order, token, result);
     else await ownedUpdate(order.id, token, { status: "running", acceptedAt: order.acceptedAt || new Date(), nextAttemptAt: new Date(Date.now() + 1000) });
-    return true;
+    // The worker's deadline and seen IDs bound the batch: a pending phase may
+    // allow another member's order, never a second phase of this same order.
+    return Boolean(result);
   }
   if (legacySubmissionsDisabled() && !backupRequest(order.providerRequest) && !order.providerOrderId && order.status !== "checking") throw new ProspectingError("Omrade 已停止新單；原預扣退回 / Omrade submissions retired; hold returned", 400, "provider_retired");
   if (order.status === "checking") { await completeCheck(order, token); return true; }
