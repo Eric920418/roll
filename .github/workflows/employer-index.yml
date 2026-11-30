@@ -1,0 +1,19 @@
+name: Refresh public employer size observations
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '24 3 * * *'
+permissions:
+  contents: read
+concurrency: public-employer-index
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node scripts/refresh-employer-index.mjs
+        env:
+          PROSPECT_EMPLOYER_INDEX_TOKEN: ${{ secrets.PROSPECT_EMPLOYER_INDEX_TOKEN }}

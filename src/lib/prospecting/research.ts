@@ -7,6 +7,7 @@ import type { ProspectingOrder } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { countryLabel } from "@/lib/member-options";
 import { prospectKey, prospectShortlistSchema, publicWebsite, taiwanEvidence } from "@/lib/validation/prospect-schema";
+import { currentEmployerIndex, indexKey } from "./employer-index";
 import { readEmployerProfile, saasEmployerProfiles } from "./employer-search";
 import { readPublicPage, verifyCompany } from "./contact";
 import { researchCriteriaSchema, requiredChecks, researchCheckSchema, extractionSchema, extractedCompanySchema, researchProvider, type ExtractedCompany, type ResearchCriteria } from "./research-contract";
@@ -84,6 +85,8 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
   const cache = new Map<string, Awaited<ReturnType<typeof readPublicPage>>>();
   const cachedRead: typeof readPublicPage = async (url, website) => { const key = `${website}|${url}`; if (!cache.has(key)) cache.set(key, await read(url, website)); return cache.get(key)!; };
   const known = new Set(pages.map(p => p.url));
+  const indexed = pages.some(p => employerProfile(p.url)) && read === readPublicPage
+    ? currentEmployerIndex((await prisma.setting.findUnique({ where: { key: indexKey } }))?.value) : null;
   for (const batch of Array.from({ length: Math.ceil(extracted(raw).length / 2) }, (_, i) => extracted(raw).slice(i * 2, i * 2 + 2))) {
     const results = await Promise.all(batch.map(async c => {
       const reject = (why: string) => ({ rejection: why });
@@ -91,11 +94,18 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
       if (!pages.some(p => p.website === c.website)) return reject("unsearched_company");
       const keys = requiredChecks(criteria), checks = c.checks.filter(k => keys.includes(k.key)).map(k => ({ ...k }));
       const refs = [c.countrySource, ...checks.flatMap(k => k.source ? [k.source] : [])];
+      const observed = new Map<string, string>();
       for (const ref of refs) {
         if (known.has(ref.url) && employerProfile(ref.url)) {
           if (ref !== checks.find(k => k.key === "employees")?.source) return reject("untrusted_source");
           const page = read === readPublicPage ? await readEmployerProfile(ref.url) : await cachedRead(ref.url, new URL(ref.url).origin);
-          const field = page && employerSize(page.url, page.html);
+          const snapshot = indexed?.entries.find(e => e.url === ref.url && host(e.website) === host(c.website));
+          const field = page ? employerSize(page.url, page.html) : snapshot;
+          if (!page && snapshot && indexed) {
+            observed.set(ref.url, indexed.checkedAt);
+            const check = checks.find(k => k.key === "employees")!;
+            check.reason += " (" + indexed.checkedAt.slice(0, 10) + " UTC)";
+          }
           if (!field || host(field.website) !== host(c.website) || normal(field.quote) !== normal(ref.quote)) return reject("unverified_employee_profile");
           continue;
         }
@@ -140,7 +150,7 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
       const now = new Date().toISOString();
       const result = await verifyCompany({ company_id: id, name: c.name, domain, website_url: c.website, country_code: country, match_quality: qualified ? "strong" : "possible", researched_at: now,
         match_note: qualified ? "公開條件符合；採購需求仍需實際對話確認 / Public criteria match; buying intent requires a real conversation" : "有條件待確認；不是完全合格名單 / Some criteria remain unconfirmed",
-        fit_evidence: refs.map(r => ({ criterion: r.quote, source_url: r.url, observed_at: now })),
+        fit_evidence: refs.map(r => ({ criterion: r.quote, source_url: r.url, observed_at: observed.get(r.url) || now })),
         contacts: { people: [], emails: c.email ? [{ value: c.email, status: "published", source_url: c.contactUrl && official(c.contactUrl, c.website) ? c.contactUrl : c.website }] : [], contact_pages: c.contactUrl && official(c.contactUrl, c.website) && known.has(c.contactUrl) ? [{ url: c.contactUrl, access: "public", kind: "contact_page", status: "published", observed_at: now }] : [] },
       }, country, cachedRead);
       if (!result.company) return reject(result.rejection || "no_verified_contact");
@@ -207,7 +217,15 @@ export async function researchTick(order: ProspectingOrder, token: string) {
   if (phase.startsWith("search")) {
     const useProfiles = order.country === "TW" && (criteria.employeeMin !== null || criteria.employeeMax !== null);
     if ((round === 1 || (cp.pages1 as ResearchPage[] | undefined)?.length) && useProfiles && /saas|雲端軟體|軟體即服務/i.test(criteria.industry)) {
-      const profiles = await saasEmployerProfiles(round);
+      const snapshot = currentEmployerIndex((await prisma.setting.findUnique({ where: { key: indexKey } }))?.value);
+      const previous = new Set((cp.pages1 as ResearchPage[] || []).map(p => host(p.website)));
+      const included = snapshot?.entries.filter(e => {
+        const bounds = e.quote.replaceAll(",", "").match(/\d+/g)!.map(Number);
+        const domain = host(e.website);
+        return !previous.has(domain) && !definition.exclude_domains.some(d => domain === d || domain.endsWith("." + d)) &&
+          bounds[0] >= (criteria.employeeMin ?? 0) && bounds.at(-1)! <= (criteria.employeeMax ?? Infinity);
+      }) || [];
+      const profiles = included.length ? included.slice(0, 15) : await saasEmployerProfiles(round);
       if (profiles.length) {
         await saveResearchCheckpoint(order.id, token, { [`profiles${round}`]: profiles, phase: `collect${round}` });
         return null;
@@ -238,8 +256,9 @@ export async function researchTick(order: ProspectingOrder, token: string) {
       const deadline = Date.now() + 18000;
       for (let i = 0; i < profiles.length && pool.length < 10 && Date.now() < deadline; i += 6) {
         const batch = await Promise.all(profiles.slice(i, i + 6).map(async candidate => {
-          const profile = await readEmployerProfile(candidate.url);
-          const field = profile && employerSize(profile.url, profile.html);
+          const cached = candidate as {name: string; url: string; website?: string; quote?: string};
+          const profile = cached.website ? null : await readEmployerProfile(candidate.url);
+          const field = cached.website && cached.quote ? {website: cached.website, quote: cached.quote} : profile && employerSize(profile.url, profile.html);
           if (!field) return null;
           const bounds = field.quote.replaceAll(",", "").match(/\d+/g)?.map(Number) || [];
           if (bounds[0] < (criteria.employeeMin ?? 0) || bounds.at(-1)! > (criteria.employeeMax ?? Infinity)) return null;
