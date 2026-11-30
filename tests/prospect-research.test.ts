@@ -64,11 +64,31 @@ test('One insecure candidate URL cannot discard other independently valid search
  const result=mod.researchShortlist({candidates:[{name:'Valid Buyer',urls:['https://buyer.example.com/about']},{name:'Insecure Buyer',urls:['http://buyer.example.com']},{name:'Mixed Buyer',urls:['http://mixed.example.com','https://mixed.example.com/contact']}]});
  assert.equal(result.length,2);assert.equal(result[0].name,'Valid Buyer');assert.equal(result[1].urls.length,1);
 });
+test('Discovered source URLs expand the same bounded pool and only an owned homepage can establish buyer identity',async()=>{
+ const pool=mod.researchPool([{type:'tool_use',name:'candidate_shortlist',input:{candidates:[]}}],[site(0)+'/about',site(0)+'/contact',site(1)+'/about'],[]);
+ assert.equal(pool.length,2);
+ const hinted=pages().map(p=>({...p,company:'Discovery title, not the actual company'}));
+ assert.equal((await mod.groundResearch({companies:[company()]},'TW',criteria,hinted,read)).companies.length,1);
+ const publisher=async(url:string)=>({url,html:url===site(0)?'<title>Industry News Publisher</title>':html(0)});
+ assert.equal((await mod.groundResearch({companies:[company()]},'TW',criteria,pages(),publisher)).companies.length,0);
+});
+test('An explicit numbered street address proves location without requiring an Address label',async()=>{
+ const c=company(),quote='14F., No. 128, Minsheng E. Rd., Songshan Dist., Taipei City 105, Taiwan';
+ c.countrySource.quote=quote;c.checks[1].source!.quote=quote;
+ const address=async(url:string)=>({url,html:html(0).replace('Our headquarters are in Taipei, Taiwan.',quote)});
+ assert.equal((await mod.groundResearch({companies:[c]},'TW',criteria,pages(),address)).companies.length,1);
+});
+test('Research spending is metered using the actual search or extraction model',()=>{
+ const meter=runtime()<typeof import('../src/lib/prospecting/research-budget')>('src/lib/prospecting/research-budget.ts');
+ const usage={input_tokens:80000,output_tokens:8000,cache_creation_input_tokens:0,cache_read_input_tokens:0,server_tool_use:{web_search_requests:0}} as never;
+ assert.equal(meter.researchUsageCost(usage,'claude-haiku-5-5'),12000);
+ assert.equal(meter.researchUsageCost(usage,'claude-sonnet-5-5'),240000);
+});
 test('Durable research admission, paid checkpoints, unknown costs and qualification billing', {skip:!process.env.ROLL_REWARDS_TEST_DATABASE_URL},async t=>{
  const connectionString=process.env.ROLL_REWARDS_TEST_DATABASE_URL!;assert(new URL(connectionString).pathname.startsWith('/roll_rewards_qa'));
  const db=new PrismaClient({adapter:new PrismaPg({connectionString,max:6})});const users:string[]=[],orders:string[]=[];let calls=0, partial=false, crash=false, zero=false, countFailure=false;
  const realContact=runtime()<typeof import('../src/lib/prospecting/contact')>('src/lib/prospecting/contact.ts');
- class Fake {messages={countTokens:async()=>{if(countFailure)throw Object.assign(Error("Unauthorized private key"),{status:401});return {input_tokens:1000};},create:async(p:{tools:{name:string}[]})=>{calls++;if(crash)throw Error('private secret');const search=p.tools.some(t=>t.name==='web_search');return {content:search?[{type:'web_search_tool_result',content:Array.from({length:5},(_,i)=>({url:site(i)+'/about'}))},{type:'tool_use',name:'candidate_shortlist',input:{candidates:Array.from({length:zero?0:5},(_,i)=>({name:name(i),urls:[site(i)+'/about']}))}}]:[{type:'tool_use',name:'assess_buyers',input:{companies:Array.from({length:5},(_,i)=>{const c=company(i);if(partial&&i>=2){c.employeeRange=null;c.checks[2]={...c.checks[2],status:'unknown',source:null};}return c;})}}],usage:{input_tokens:1000,output_tokens:500,server_tool_use:{web_search_requests:search?2:0}},_request_id:'test-trace'};}};}
+ class Fake {messages={countTokens:async()=>{if(countFailure)throw Object.assign(Error("Unauthorized private key"),{status:401});return {input_tokens:1000};},create:async(p:{tools:{name:string}[]})=>{calls++;if(crash)throw Error('private secret');const search=p.tools.some(t=>t.name==='web_search');return {content:search?[{type:'web_search_tool_result',content:Array.from({length:zero?0:5},(_,i)=>({url:site(i)+'/about'}))},{type:'tool_use',name:'candidate_shortlist',input:{candidates:Array.from({length:zero?0:5},(_,i)=>({name:name(i),urls:[site(i)+'/about']}))}}]:[{type:'tool_use',name:'assess_buyers',input:{companies:Array.from({length:5},(_,i)=>{const c=company(i);if(partial&&i>=2){c.employeeRange=null;c.checks[2]={...c.checks[2],status:'unknown',source:null};}return c;})}}],usage:{input_tokens:1000,output_tokens:500,server_tool_use:{web_search_requests:search?2:0}},_request_id:'test-trace'};}};}
  const load=runtime({'@/lib/prisma':{prisma:db},'@anthropic-ai/sdk':Fake,'@/lib/prospecting/schedule':{invalidateProspectingSchedule(){}},'@/lib/network/access':{features:async()=>({prospects:true}),networkAccount:async()=>({effectivePlan:'business'})},'./contact':{readPublicPage:read,verifyCompany:realContact.verifyCompany}});
  const service=load<typeof import('../src/lib/prospecting/service')>('src/lib/prospecting/service.ts'),worker=load<typeof import('../src/lib/prospecting/worker')>('src/lib/prospecting/worker.ts'),budget=load<typeof import('../src/lib/prospecting/research-budget')>('src/lib/prospecting/research-budget.ts');
  async function create(){const u=await db.user.create({data:{email:`research-${randomUUID()}@example.invalid`,plan:'business'}});users.push(u.id);return u.id;}

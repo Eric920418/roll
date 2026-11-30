@@ -5,8 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { anthropicOptions } from "@/lib/ai/anthropic-options";
 import { backupRequest } from "./backup";
 import { ProspectingError, utcPeriod } from "./schema";
-import { researchModel, researchMonthlyCap, researchOrderCap } from "./research-config";
-export type ResearchCheckpoint = { phase?: string; inFlight?: string | null; calls?: Record<string, { content: unknown[]; costMicros: number; requestId?: string }>; [key: string]: unknown };
+import { researchModel, researchExtractionModel, researchMonthlyCap, researchOrderCap } from "./research-config";
+export type ResearchCheckpoint = { phase?: string; inFlight?: string | null; calls?: Record<string, { content: unknown[]; costMicros: number; model?: string; requestId?: string }>; [key: string]: unknown };
 type DB = Prisma.TransactionClient;
 const j = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 export async function researchBudget(tx: DB = prisma as unknown as DB, period = utcPeriod()) {
@@ -54,17 +54,20 @@ async function researchCheckpointTx(tx: DB, orderId: string) {
   const row = await tx.prospectingResearchSpend.findUniqueOrThrow({ where: { orderId } });
   return { row, checkpoint: (row.checkpoint || {}) as ResearchCheckpoint };
 }
-export function researchUsageCost(usage: Anthropic.Usage) {
+export function researchUsageCost(usage: Anthropic.Usage, model = researchModel) {
   const values = [usage.input_tokens, usage.output_tokens, usage.cache_creation_input_tokens || 0, usage.cache_read_input_tokens || 0, usage.server_tool_use?.web_search_requests || 0];
   if (values.some(v => !Number.isSafeInteger(v) || v < 0)) throw new ProspectingError("AI 用量無法確認，不自動重送 / AI usage unconfirmed; no automatic retry", 503, "research_usage_unknown");
   const long = values[0] + values[2] + values[3] > 100000;
-  return Math.ceil((values[0] + values[2] * 2 + values[3]) * (long ? .5 : .1) + values[1] * (long ? 2.5 : .5) + values[4] * 10000);
+  const sonnet = model === researchExtractionModel;
+  return Math.ceil((values[0] + values[2] * 2 + values[3]) * (sonnet ? 2 : long ? .5 : .1) + values[1] * (sonnet ? 10 : long ? 2.5 : .5) + values[4] * 10000);
 }
 export async function paidResearchCall(orderId: string, token: string, stage: string, params: Anthropic.MessageCreateParamsNonStreaming) {
   const search = params.tools?.some(t => t.type === "web_search_20250305");
   // Two searches have at most three model contexts. Reserve 3M input tokens at the
   // long-context rate, bounded outputs and tool fees, rounded up. No caching/thinking.
-  const bound = search ? 1_600_000 : 50_000;
+  // Sonnet extraction has no server search: <=80K input + <=8K output is <=$0.24.
+  const model = search ? researchModel : researchExtractionModel;
+  const bound = search ? 1_600_000 : 250_000;
   const admitted = await prisma.$transaction(async raw => {
     const tx = raw as unknown as DB;
     await owner(tx, orderId, token);
@@ -80,15 +83,15 @@ export async function paidResearchCall(orderId: string, token: string, stage: st
   let dispatched = false;
   try {
     const client = new Anthropic(anthropicOptions({ timeout: 65000, maxRetries: 0 }));
-    const counted = await client.messages.countTokens({ model: researchModel, messages: params.messages, system: params.system, tools: params.tools });
+    const counted = await client.messages.countTokens({ model, messages: params.messages, system: params.system, tools: params.tools });
     if (!Number.isSafeInteger(counted.input_tokens) || counted.input_tokens > 80000) throw new ProspectingError("研究輸入超過安全大小 / Research input exceeds safe token size", 400, "research_input_limit");
     dispatched = true;
-    const response = await client.messages.create({ ...params, model: researchModel, thinking: { type: "disabled" } });
+    const response = await client.messages.create({ ...params, max_tokens: Math.min(params.max_tokens, 8000), model, thinking: { type: "disabled" } });
     if (!response.usage || search && !Number.isInteger(response.usage.server_tool_use?.web_search_requests)) throw new Error("Missing usage");
-    const cost = researchUsageCost(response.usage);
+    const cost = researchUsageCost(response.usage, model);
     // Persist only tool input/citations/URLs needed by this workflow, never API credentials.
-    const content = response.content.flatMap<unknown>(b => b.type === "tool_use" ? [{ type: b.type, name: b.name, input: b.input }] : b.type === "web_search_tool_result" && Array.isArray(b.content) ? [{ type: b.type, urls: b.content.map(c => c.url) }] : b.type === "text" ? [{ type: b.type, urls: (b.citations || []).flatMap(c => c.type === "web_search_result_location" ? [c.url] : []) }] : []);
-    const saved = { content, costMicros: cost, requestId: response._request_id || undefined };
+    const content = response.content.flatMap<unknown>(b => b.type === "tool_use" || b.type === "server_tool_use" ? [{ type: b.type, name: b.name, input: b.input }] : b.type === "web_search_tool_result" && Array.isArray(b.content) ? [{ type: b.type, urls: b.content.map(c => c.url) }] : b.type === "text" ? [{ type: b.type, urls: (b.citations || []).flatMap(c => c.type === "web_search_result_location" ? [c.url] : []) }] : []);
+    const saved = { content, costMicros: cost, model, requestId: response._request_id || undefined };
     await prisma.$transaction(async raw => {
     const tx = raw as unknown as DB;
       await owner(tx, orderId, token);

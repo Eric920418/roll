@@ -1,6 +1,7 @@
 import { researchProvider } from "./research-contract";
 export { researchProvider };
 export const researchModel = "claude-haiku-5-5";
+export const researchExtractionModel = "claude-sonnet-5-5";
 export const researchOrderCap = 3_000_000;
 export const researchMonthlyCap = 30_000_000;
 export const researchTarget = 500_000;

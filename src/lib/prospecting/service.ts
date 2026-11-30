@@ -1,5 +1,5 @@
 import { researchProvider, researchCriteriaSchema, researchQualified } from "./research-contract";
-import { researchEnabled, legacySubmissionsDisabled } from "./research-config";
+import { researchEnabled, legacySubmissionsDisabled, researchModel, researchExtractionModel } from "./research-config";
 import { reserveResearch } from "./research-budget";
 import { memberTokenQuote } from "@/lib/credits/pricing";
 import { invalidateProspectingSchedule } from "@/lib/prospecting/schedule";
@@ -134,7 +134,7 @@ export async function createProspectOrder(userId: string, input: z.infer<typeof 
     }
     const order = await tx.prospectingOrder.create({ data: { userId, requestId: input.requestId, payloadHash, country: input.country, description: input.description, count: input.count, poc: rights.poc, period, reservedCount: input.count,
       audienceRequest: json({ name: "NOVA confirmed buyer criteria", definition, ...(criteria ? { criteria } : {}) }), audienceKey: randomUUID(), audienceParentId: workspace?.omradeIcpId || null,
-      omradeIcpId: sameAudience ? workspace!.omradeIcpId : null, omradeIcpVersion: sameAudience ? workspace!.omradeIcpVersion : null, orderKey: randomUUID(), ...(research ? { providerRequest: json({ provider: researchProvider, version: 1, model: backupModel }) } : backup ? { providerRequest: json({ provider: backupProvider, campaign: backupUntil(), model: backupModel, costMicros: 0 }) } : {}) } });
+      omradeIcpId: sameAudience ? workspace!.omradeIcpId : null, omradeIcpVersion: sameAudience ? workspace!.omradeIcpVersion : null, orderKey: randomUUID(), ...(research ? { providerRequest: json({ provider: researchProvider, version: 1, model: researchModel, extractionModel: researchExtractionModel }) } : backup ? { providerRequest: json({ provider: backupProvider, campaign: backupUntil(), model: backupModel, costMicros: 0 }) } : {}) } });
     if (research) await reserveResearch(tx, order.id, period);
     if (rights.poc && !await tx.tokenLedger.findUnique({ where: { eventKey: `poc:${userId}` } })) await grantTokens(tx, userId, pricing.searchFee, `poc:${userId}`, "一次公司搜尋 POC 贈額 / One-time search POC grant");
     await reserveTokens(tx, { userId, requestId: input.requestId, payloadHash, kind: "search", poc: rights.poc, resourceId: order.id, expiresAt: new Date(Date.now() + 86400000), metadata: { exclusions: context.names, ...(input.planId ? { planId: input.planId } : {}) } });
