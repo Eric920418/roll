@@ -198,3 +198,10 @@ test('Employer size observations expire after 72 hours and reject future dates o
   assert.equal(currentEmployerIndex(data, Date.parse(checkedAt) - 1), null);
   assert.equal(currentEmployerIndex({ ...data, entries: [{ ...row, url: site(0) }] }, Date.parse(checkedAt)), null);
 });
+
+test('An overseas parent with a Taipei branch cannot qualify as a Taiwan-based startup', async () => {
+  const c = company();
+  c.checks[1].reason = 'Local branch in Taipei, headquartered in Singapore.';
+  const grounded = await mod.groundResearch({companies: [c]}, 'TW', criteria, pages(), read, 'Taiwan-based SaaS startups');
+  assert.equal(grounded.rejections.foreign_headquarters, 1);
+});

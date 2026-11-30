@@ -14,6 +14,7 @@ async function observe(c) {
   counts.eligibleProfiles++;
   const r = await read(path + "?locale=zh-TW");
   counts.statuses[r.status] = (counts.statuses[r.status] || 0) + 1;
+  if (r.status === 403 || r.status === 429) throw new Error("Publisher denied or limited profile reads (HTTP " + r.status + ")");
   if (!r.ok) return;
   const html = await r.text();
   const field = html.match(/<p\b[^>]*class=["'][^"']*\bbasic-info__icon--scale\b[^"']*["'][^>]*>([\s\S]*?)<\/p>/i);
@@ -34,7 +35,7 @@ for (const filter of ["tag%5B%5D=SaaS", "category%5B%5D=SaaS+%2F+%E5%95%86%E5%8B
     const { companies, totalPages } = await response.json();
     counts.listed += companies.length;
     for (let i = 0; i < companies.length; i += 3) {
-      await Promise.allSettled(companies.slice(i, i+3).map(observe));
+      await Promise.all(companies.slice(i, i+3).map(observe));
     }
     if (page >= totalPages) break;
   }
