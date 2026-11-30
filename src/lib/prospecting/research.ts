@@ -7,6 +7,7 @@ import type { ProspectingOrder } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { countryLabel } from "@/lib/member-options";
 import { prospectKey, prospectShortlistSchema, publicWebsite, taiwanEvidence } from "@/lib/validation/prospect-schema";
+import { readEmployerProfile, saasEmployerProfiles } from "./employer-search";
 import { readPublicPage, verifyCompany } from "./contact";
 import { researchCriteriaSchema, requiredChecks, researchCheckSchema, extractionSchema, extractedCompanySchema, researchProvider, type ExtractedCompany, type ResearchCriteria } from "./research-contract";
 import { paidResearchCall, saveResearchCheckpoint, researchCheckpoint } from "./research-budget";
@@ -93,7 +94,7 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
       for (const ref of refs) {
         if (known.has(ref.url) && employerProfile(ref.url)) {
           if (ref !== checks.find(k => k.key === "employees")?.source) return reject("untrusted_source");
-          const page = await cachedRead(ref.url, new URL(ref.url).origin);
+          const page = read === readPublicPage ? await readEmployerProfile(ref.url) : await cachedRead(ref.url, new URL(ref.url).origin);
           const field = page && employerSize(page.url, page.html);
           if (!field || host(field.website) !== host(c.website) || normal(field.quote) !== normal(ref.quote)) return reject("unverified_employee_profile");
           continue;
@@ -149,21 +150,26 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
   }
   return { companies: checked, rejections };
 }
-async function collectPages(candidates: Shortlist[], urls: string[], excluded: string[]) {
+async function collectPages(candidates: Shortlist[], urls: string[], excluded: string[], knownSizes = new Map<string, {website: string; quote: string}>()) {
   const pages: ResearchPage[] = [], searched = new Set(urls), deadline = Date.now() + 55000;
-  for (let offset = 0; offset < Math.min(10, candidates.length) && Date.now() < deadline - 21000; offset += 2) {
-    const batch = await Promise.all(candidates.slice(offset, offset + 2).map(async c => {
+  for (let offset = 0; offset < Math.min(10, candidates.length) && Date.now() < deadline - 21000; offset += 4) {
+    const batch = await Promise.all(candidates.slice(offset, offset + 4).map(async c => {
       const target = c.urls.find(u => searched.has(u) && publicWebsite(u)); if (!target) return [];
-      let website = new URL(target).origin, source = await readPublicPage(target, website); if (!source) return [];
+      let website = new URL(target).origin;
       const evidence: ResearchPage[] = [];
-      if (employerProfile(source.url)) {
-        const field = employerSize(source.url, source.html);
+      if (employerProfile(target)) {
+        let field = knownSizes.get(target);
+        if (!field) {
+          const profile = await readEmployerProfile(target);
+          field = profile && employerSize(profile.url, profile.html) || undefined;
+        }
         if (!field || excluded.some(d => host(field.website) === d || host(field.website).endsWith("." + d))) return [];
         website = field.website;
-        evidence.push({ company: c.name, website, url: source.url, text: "Employer-published team size (quote only the field value): " + field.quote });
-        source = await readPublicPage(website, website);
-        if (!source) return [];
-      } else if (!researchBusinessSite(website)) {
+        evidence.push({ company: c.name, website, url: target, text: "Employer-published team size (quote only the field value): " + field.quote });
+      }
+      let source = await readPublicPage(evidence.length ? website : target, website);
+      if (!source) return [];
+      if (!researchBusinessSite(website)) {
         // A directory may discover a name and an explicit official link, never
         // become the named company's website or contact route itself.
         const key = prospectKey(c.name), title = prospectKey(plainResearchText(source.html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] || ""));
@@ -179,8 +185,9 @@ async function collectPages(candidates: Shortlist[], urls: string[], excluded: s
       }
       if (excluded.some(d => host(website) === d || host(website).endsWith("." + d))) return [];
       const found = [source], links = [...source.html.matchAll(/href\s*=\s*["']([^"']{1,2000})["']/gi)].flatMap(m => { try { const u = new URL(m[1].replaceAll("&amp;", "&"), source.url).href; return official(u, website) && /about|contact|company|聯絡|關於|聯繫/i.test(u) ? [u] : []; } catch { return []; } });
-      const extra = [...new Set([...(target !== website && target !== website + "/" ? [website] : []), ...links])].filter(u => u !== source.url).slice(0, 2);
-      for (const url of extra) { const p = await readPublicPage(url, website); if (p) found.push(p); }
+      const extra = [...new Set([website, ...links])].filter(u => u.replace(/\/$/, "") !== source.url.replace(/\/$/, "")).slice(0, 3);
+      const extraPages = await Promise.all(extra.map(url => readPublicPage(url, website)));
+      for (const page of extraPages) if (page) found.push(page);
       return evidence.concat(found.map(p => { const plain = plainResearchText(p.html.replace(/<(nav|header)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")); return { company: c.name, website, url: p.url, text: plain.slice(0, 6000) + " " + plain.slice(-3000) + " " + [...plain.matchAll(/.{0,80}(?:employees|員工|成員|Taiwan|Taipei|台灣|臺灣|台北|地址|@).{0,120}/gi)].slice(0, 5).map(m => m[0]).join(" ") }; }));
     })); pages.push(...batch.flat());
   }
@@ -199,6 +206,13 @@ export async function researchTick(order: ProspectingOrder, token: string) {
   if ((phase.startsWith("search") || phase.startsWith("collect")) && !researchEnabled(order.userId)) throw new ProspectingError("AI 搜尋已暫停，不追加付費呼叫 / AI research paused; no further paid calls", 503, "research_paused");
   if (phase.startsWith("search")) {
     const useProfiles = order.country === "TW" && (criteria.employeeMin !== null || criteria.employeeMax !== null);
+    if ((round === 1 || (cp.pages1 as ResearchPage[] | undefined)?.length) && useProfiles && /saas|雲端軟體|軟體即服務/i.test(criteria.industry)) {
+      const profiles = await saasEmployerProfiles(round);
+      if (profiles.length) {
+        await saveResearchCheckpoint(order.id, token, { [`profiles${round}`]: profiles, phase: `collect${round}` });
+        return null;
+      }
+    }
     const shortlist = tool("candidate_shortlist", "Find actual potential buyer organizations, with exact official URLs from search results", prospectShortlistSchema);
     const discovery = { industry: criteria.industry, region: criteria.region, exclusions: criteria.exclusions, additional: criteria.additional };
     const response = await paidResearchCall(order.id, token, phase, { model: researchModel, max_tokens: 6000,
@@ -216,13 +230,37 @@ export async function researchTick(order: ProspectingOrder, token: string) {
   if (phase.startsWith("collect")) {
     const candidates = researchPool(cp.calls?.[`search${round}`]?.content || [], cp[`urls${round}`] as string[] || [], [...definition.exclude_domains, ...accepted.map(c => host(c.website))]);
     const storedPages = cp[`pages${round}`] as ResearchPage[] | undefined;
-    const pages = storedPages?.length ? storedPages : await collectPages(candidates, cp[`urls${round}`] as string[] || [], [...definition.exclude_domains, ...accepted.map(c => host(c.website))]);
+    const excluded = [...definition.exclude_domains, ...accepted.map(c => host(c.website))];
+    const profiles = (cp[`profiles${round}`] || []) as {name: string; url: string}[];
+    const available = new Map<string, {website: string; quote: string}>();
+    const pool: Shortlist[] = [];
+    if (!storedPages?.length) {
+      const deadline = Date.now() + 18000;
+      for (let i = 0; i < profiles.length && pool.length < 10 && Date.now() < deadline; i += 6) {
+        const batch = await Promise.all(profiles.slice(i, i + 6).map(async candidate => {
+          const profile = await readEmployerProfile(candidate.url);
+          const field = profile && employerSize(profile.url, profile.html);
+          if (!field) return null;
+          const bounds = field.quote.replaceAll(",", "").match(/\d+/g)?.map(Number) || [];
+          if (bounds[0] < (criteria.employeeMin ?? 0) || bounds.at(-1)! > (criteria.employeeMax ?? Infinity)) return null;
+          return {candidate, field};
+        }));
+        for (const row of batch) {
+          if (!row || excluded.some(d => host(row.field.website) === d || host(row.field.website).endsWith("." + d))) continue;
+          available.set(row.candidate.url, row.field);
+          pool.push({name: row.candidate.name, urls: [row.candidate.url]});
+        }
+      }
+    }
+    const pages = storedPages?.length ? storedPages : pool.length
+      ? await collectPages(pool, [...available.keys()], excluded, available)
+      : await collectPages(candidates, cp[`urls${round}`] as string[] || [], excluded);
     const domains = [...new Set(pages.map(p => p.website))];
     for (const domain of domains) {
       const group = pages.filter(p => p.website === domain), limit = Math.floor(50000 / domains.length / group.length);
       for (const page of group) if (page.text.length > limit) page.text = page.text.slice(0, Math.floor(limit / 2)) + " " + page.text.slice(-Math.max(0, Math.ceil(limit / 2) - 1));
     }
-    await saveResearchCheckpoint(order.id, token, { [`pages${round}`]: pages });
+    await saveResearchCheckpoint(order.id, token, { [`pages${round}`]: pages, [`profilesCheckedAndInRange${round}`]: available.size });
     if (pages.length) {
       const keys = requiredChecks(criteria);
       const assessmentSchema = extractionSchema.extend({ companies: extractedCompanySchema.extend({ checks: researchCheckSchema.extend({ key: z.enum(keys) }).array().min(keys.length).max(keys.length) }).array().max(5), nextQueries: z.string().max(400).array().max(2), nextCandidates: z.string().min(2).max(100).array().max(6) });
