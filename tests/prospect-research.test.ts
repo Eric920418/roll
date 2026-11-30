@@ -37,6 +37,9 @@ test('Research employee ranges must be proven and wholly within the requested ra
   c.employeeRange={min:100,max:100};c.checks[2].source!.quote='We have 100+ employees.';
   const large=async(url:string)=>({url,html:html(0).replace('20 employees','100+ employees')});
   assert.equal((await mod.groundResearch({companies:[c]},'TW',criteria,pages(),large)).companies.length,0);
+  c.employeeRange={min:50,max:50};c.checks[2].source!.quote='We have more than 50 employees.';
+  const over=async(url:string)=>({url,html:html(0).replace('We have 20 employees.','We have more than 50 employees.')});
+  assert.equal((await mod.groundResearch({companies:[c]},'TW',criteria,pages(),over)).companies.length,0);
   c.employeeRange={min:20,max:20};c.checks[2].source!.quote='We have 20 years of experience and 100 employees.';
   const years=async(url:string)=>({url,html:html(0).replace('We have 20 employees.','We have 20 years of experience and 100 employees.')});
   assert.equal((await mod.groundResearch({companies:[c]},'TW',criteria,pages(),years)).companies.length,0);
@@ -89,7 +92,7 @@ test('Second-round discovery uses bounded named-company queries and excludes alr
  assert.equal(queries.length,2);assert(queries[0].includes('"New Buyer A"'));assert(queries[0].includes('Taiwan'));assert(!queries.join(' ').includes('Known Buyer'));assert(!queries.join(' ').includes('New Buyer G'));
 });
 test('Durable research admission, paid checkpoints, unknown costs and qualification billing', {skip:!process.env.ROLL_REWARDS_TEST_DATABASE_URL},async t=>{
- const connectionString=process.env.ROLL_REWARDS_TEST_DATABASE_URL!;assert(new URL(connectionString).pathname.startsWith('/roll_rewards_qa'));
+ const connectionString=process.env.ROLL_REWARDS_TEST_DATABASE_URL!;const url=new URL(connectionString);assert(['localhost','127.0.0.1','[::1]'].includes(url.hostname)&&url.pathname.startsWith('/roll_rewards_qa'));
  const db=new PrismaClient({adapter:new PrismaPg({connectionString,max:6})});const users:string[]=[],orders:string[]=[];let calls=0, partial=false, crash=false, zero=false, countFailure=false, invalidExtraction=false;
  const realContact=runtime()<typeof import('../src/lib/prospecting/contact')>('src/lib/prospecting/contact.ts');
  type Call={tools:{name:string}[];model:string;thinking?:{type:string};tool_choice?:{type:string}};
