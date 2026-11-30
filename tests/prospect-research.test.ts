@@ -48,6 +48,12 @@ test('Directories and social profiles can never become a named buyer website',()
  assert.equal(mod.researchBusinessSite('https://www.linkedin.com/company/buyer'),false);
  assert.equal(mod.researchBusinessSite('https://buyer.example.com'),true);
 });
+test('Unrequested checklist items do not discard valid buyers; every requested item remains mandatory',async()=>{
+ const c=company();c.checks.push({key:'additional',status:'unknown',source:null,reason:'No additional condition requested'});
+ assert.equal((await mod.groundResearch({companies:[c]},'TW',criteria,pages(),read)).companies[0]?.research?.classification,'qualified');
+ c.checks=c.checks.filter(k=>k.key!=='industry');
+ assert.equal((await mod.groundResearch({companies:[c]},'TW',criteria,pages(),read)).companies.length,0);
+});
 test('Durable research admission, paid checkpoints, unknown costs and qualification billing', {skip:!process.env.ROLL_REWARDS_TEST_DATABASE_URL},async t=>{
  const connectionString=process.env.ROLL_REWARDS_TEST_DATABASE_URL!;assert(new URL(connectionString).pathname.startsWith('/roll_rewards_qa'));
  const db=new PrismaClient({adapter:new PrismaPg({connectionString,max:6})});const users:string[]=[],orders:string[]=[];let calls=0, partial=false, crash=false, zero=false, countFailure=false;
