@@ -18,12 +18,20 @@ export const plainResearchText = (html: string) => html.replace(/<!--[\s\S]*?-->
 const normal = (v: string) => v.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 const host = (v: string) => new URL(v).hostname.toLowerCase().replace(/^www\./, "");
 const official = (url: string, website: string) => publicWebsite(url) && (host(url) === host(website) || host(url).endsWith("." + host(website)));
-export const researchDirectoryDomains = ["tracxn.com", "aeroleads.com", "linkedin.com", "crunchbase.com", "zoominfo.com", "apollo.io", "clutch.co", "g2.com", "capterra.com", "goodfirms.co", "kompass.com", "ensun.io", "104.com.tw", "findit.org.tw", "findit.sme.gov.tw", "facebook.com", "instagram.com"];
+export const researchDirectoryDomains = ["tracxn.com", "aeroleads.com", "linkedin.com", "crunchbase.com", "zoominfo.com", "apollo.io", "clutch.co", "g2.com", "capterra.com", "goodfirms.co", "kompass.com", "ensun.io", "104.com.tw", "findit.org.tw", "findit.sme.gov.tw", "facebook.com", "instagram.com", "wikipedia.org"];
 export function researchBusinessSite(url: string) {
   return publicWebsite(url) && !researchDirectoryDomains.some(d => host(url) === d || host(url).endsWith("." + d));
 }
 export type ResearchPage = { company: string; website: string; url: string; text: string };
 type Shortlist = { name: string; urls: string[] };
+export function researchShortlist(raw: unknown): Shortlist[] {
+  if (!raw || typeof raw !== "object" || !("candidates" in raw) || !Array.isArray(raw.candidates)) return [];
+  return raw.candidates.slice(0, 10).flatMap(c => {
+    if (!c || typeof c.name !== "string" || !c.name.trim() || c.name.length > 200 || !Array.isArray(c.urls)) return [];
+    const urls = c.urls.filter((u: unknown): u is string => typeof u === "string" && u.length <= 2000 && publicWebsite(u)).slice(0, 4);
+    return urls.length ? [{ name: c.name.trim(), urls }] : [];
+  });
+}
 function extracted(raw: unknown) {
   if (!raw || typeof raw !== "object" || !("companies" in raw) || !Array.isArray(raw.companies)) return [];
   return raw.companies.slice(0, 20).flatMap(c => { const p = extractedCompanySchema.safeParse(c); return p.success ? [p.data] : []; });
@@ -47,8 +55,8 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
         if (!p || !normal(plainResearchText(p.html)).includes(normal(ref.quote))) return reject("unverified_quote");
       }
       const countryQuote = c.countrySource.quote;
-      const identity = prospectKey(c.name.replace(/\b(?:incorporated|inc|co|ltd|limited|corporation|corp)\.?/gi, "")).slice(0, 16);
-      if (identity.length < 2 || !pages.filter(p=>p.website===c.website).some(p=>prospectKey(p.text).includes(identity))) return reject("unproven_company_identity");
+      const aliases = [c.name.split(/[（(]/)[0], ...[...c.name.matchAll(/[（(]([^）)]+)[）)]/g)].map(m=>m[1]), c.name.match(/^[A-Za-z][A-Za-z0-9-]{3,}\b/)?.[0] || ""].map(prospectKey).filter(v => v.length >= 3 && !/^(?:taiwan|taipei|company|software|logistics|group|holding)$/.test(v));
+      if (!aliases.some(identity => pages.filter(p=>p.website===c.website).some(p=>prospectKey(p.text).includes(identity)))) return reject("unproven_company_identity");
       if (country === "TW" ? !taiwanEvidence(countryQuote) : !normal(countryQuote).includes(normal(countryLabel(country, "en")))) return reject("wrong_country");
       if (!/office|headquarter|based|address|located|operat|公司|地址|總部|辦公|據點|所在地|市.{0,50}(?:路|街|號)/i.test(countryQuote)) return reject("unproven_location");
       if (checks.length !== keys.length || new Set(checks.map(k => k.key)).size !== keys.length || keys.some(k => !checks.some(v => v.key === k))) return reject("incomplete_criteria");
@@ -131,13 +139,14 @@ export async function researchTick(order: ProspectingOrder, token: string) {
       messages: [{ role: "user", content: JSON.stringify({ country: order.country, targetBuyer: order.description, criteria, excludedDomains: [...definition.exclude_domains, ...accepted.map(c => host(c.website))], round, missing: cp.rejections || null }) }],
       tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 2, blocked_domains: researchDirectoryDomains }, shortlist], tool_choice: { type: "auto", disable_parallel_tool_use: true } });
     const urls = [...new Set(response.content.flatMap(v => (v as { urls?: string[] }).urls || []))];
-    const parsed = prospectShortlistSchema.safeParse(toolInput(response.content, "candidate_shortlist"));
-    const candidates = parsed.success ? parsed.data.candidates.filter(c => !definition.exclude_domains.some(d => c.urls.some(u => host(u) === d))).slice(0, 10) : [];
+    const candidates = researchShortlist(toolInput(response.content, "candidate_shortlist")).filter(c => !definition.exclude_domains.some(d => c.urls.some(u => host(u) === d)));
     await saveResearchCheckpoint(order.id, token, { [`candidates${round}`]: candidates, [`urls${round}`]: urls, phase: `collect${round}` });
     return null;
   }
   if (phase.startsWith("collect")) {
-    const pages = (cp[`pages${round}`] as ResearchPage[] | undefined) || await collectPages(cp[`candidates${round}`] as Shortlist[] || [], cp[`urls${round}`] as string[] || []);
+    const candidates = researchShortlist(toolInput(cp.calls?.[`search${round}`]?.content || [], "candidate_shortlist")).filter(c => !definition.exclude_domains.some(d => c.urls.some(u => host(u) === d)));
+    const storedPages = cp[`pages${round}`] as ResearchPage[] | undefined;
+    const pages = storedPages?.length ? storedPages : await collectPages(candidates, cp[`urls${round}`] as string[] || []);
     let textBudget = 50000;
     for (const page of pages) { page.text = page.text.slice(0, Math.max(0, textBudget)); textBudget -= page.text.length; }
     await saveResearchCheckpoint(order.id, token, { [`pages${round}`]: pages });

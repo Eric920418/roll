@@ -54,6 +54,10 @@ test('Unrequested checklist items do not discard valid buyers; every requested i
  c.checks=c.checks.filter(k=>k.key!=='industry');
  assert.equal((await mod.groundResearch({companies:[c]},'TW',criteria,pages(),read)).companies.length,0);
 });
+test('One insecure candidate URL cannot discard other independently valid search results',()=>{
+ const result=mod.researchShortlist({candidates:[{name:'Valid Buyer',urls:['https://buyer.example.com/about']},{name:'Insecure Buyer',urls:['http://buyer.example.com']},{name:'Mixed Buyer',urls:['http://mixed.example.com','https://mixed.example.com/contact']}]});
+ assert.equal(result.length,2);assert.equal(result[0].name,'Valid Buyer');assert.equal(result[1].urls.length,1);
+});
 test('Durable research admission, paid checkpoints, unknown costs and qualification billing', {skip:!process.env.ROLL_REWARDS_TEST_DATABASE_URL},async t=>{
  const connectionString=process.env.ROLL_REWARDS_TEST_DATABASE_URL!;assert(new URL(connectionString).pathname.startsWith('/roll_rewards_qa'));
  const db=new PrismaClient({adapter:new PrismaPg({connectionString,max:6})});const users:string[]=[],orders:string[]=[];let calls=0, partial=false, crash=false, zero=false, countFailure=false;
