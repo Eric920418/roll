@@ -84,6 +84,10 @@ test('Research spending is metered using the actual search or extraction model',
  assert.equal(meter.researchUsageCost(usage,'claude-haiku-5-5'),12000);
  assert.equal(meter.researchUsageCost(usage,'claude-sonnet-5-5'),240000);
 });
+test('Second-round discovery uses bounded named-company queries and excludes already assessed names',()=>{
+ const queries=mod.namedResearchQueries(['Known Buyer','New Buyer A','New Buyer A','New Buyer B','New Buyer C','New Buyer D','New Buyer E','New Buyer F','New Buyer G'],'TW',['Known Buyer Ltd.']);
+ assert.equal(queries.length,2);assert(queries[0].includes('"New Buyer A"'));assert(queries[0].includes('Taiwan'));assert(!queries.join(' ').includes('Known Buyer'));assert(!queries.join(' ').includes('New Buyer G'));
+});
 test('Durable research admission, paid checkpoints, unknown costs and qualification billing', {skip:!process.env.ROLL_REWARDS_TEST_DATABASE_URL},async t=>{
  const connectionString=process.env.ROLL_REWARDS_TEST_DATABASE_URL!;assert(new URL(connectionString).pathname.startsWith('/roll_rewards_qa'));
  const db=new PrismaClient({adapter:new PrismaPg({connectionString,max:6})});const users:string[]=[],orders:string[]=[];let calls=0, partial=false, crash=false, zero=false, countFailure=false, invalidExtraction=false;
