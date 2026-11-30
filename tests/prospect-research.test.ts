@@ -1,0 +1,104 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { PrismaClient } from '@prisma/client';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { pdfRuntime } from './helpers/pdf-runtime';
+import type { ResearchCriteria, ExtractedCompany } from '../src/lib/prospecting/research-contract';
+const criteria: ResearchCriteria = { version:1,offering:'Customer research software',industry:'B2B SaaS buyers',region:'',employeeMin:10,employeeMax:50,exclusions:'',additional:'' };
+const site=(n:number)=>`https://buyer${n}.example.com`;
+const name=(n:number)=>`B2B Buyer ${n}`;
+const html=(n:number)=>`<h1>${name(n)}</h1><p>Our headquarters are in Taipei, Taiwan.</p><p>We develop B2B software for enterprise customers.</p><p>We have 20 employees.</p><form><textarea name="message"></textarea></form><a href="/contact">Contact us</a>`;
+const read=async(url:string)=>({url,html:html(Number(url.match(/buyer(\d+)/)?.[1]||0))});
+const pages=(n=0)=>['about','contact'].map(p=>({company:name(n),website:site(n),url:site(n)+'/'+p,text:html(n).replace(/<[^>]+>/g,' ')}));
+const company=(n=0):ExtractedCompany=>({name:name(n),website:site(n),countrySource:{url:site(n)+'/about',quote:'Our headquarters are in Taipei, Taiwan.'},checks:[{key:'industry',status:'pass',reason:'B2B software company',source:{url:site(n)+'/about',quote:'We develop B2B software for enterprise customers.'}},{key:'market',status:'pass',reason:'Taiwan headquarters',source:{url:site(n)+'/about',quote:'Our headquarters are in Taipei, Taiwan.'}},{key:'employees',status:'pass',reason:'20 employees',source:{url:site(n)+'/about',quote:'We have 20 employees.'}}],employeeRange:{min:20,max:20},contactUrl:site(n)+'/contact',email:null,opening:'Potential software buyer; needs unconfirmed',question:'How do you currently validate customer demand?',draft:'Hello, may I ask how your team researches customer demand?'});
+const environment={ANTHROPIC_API_KEY:'mock-not-a-key',PROSPECT_SEARCH_PROVIDER:'anthropic_research'};
+function runtime(extra:Record<string,unknown>={}) {return pdfRuntime({'server-only':{},'@/lib/prisma':{prisma:{}},...extra},{process:{env:environment}});}
+const mod=runtime()<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+test('Research separates proven matches from unknown size, rejects fabricated quotes and market contradictions',async()=>{
+  assert.equal((await mod.groundResearch({companies:[company()]},'TW',criteria,pages(),read)).companies[0]?.research?.classification,'qualified');
+  const unknown=company();unknown.employeeRange=null;unknown.checks[2]={...unknown.checks[2],source:null,status:'unknown'};
+  assert.equal((await mod.groundResearch({companies:[unknown]},'TW',criteria,pages(),read)).companies[0]?.research?.classification,'needs_confirmation');
+  const fake=company();fake.checks[0].source!.quote='Invented demand and budget';
+  assert.equal((await mod.groundResearch({companies:[fake]},'TW',criteria,pages(),read)).companies.length,0);
+  assert.equal((await mod.groundResearch({companies:[company()]},'TW',{...criteria,region:'Kaohsiung'},pages(),read)).companies.length,0);
+  assert.equal((await mod.groundResearch({companies:[company()]},'US',criteria,pages(),read)).companies.length,0);
+  const mismatch=company();mismatch.checks[0].status='fail';assert.equal((await mod.groundResearch({companies:[mismatch]},'TW',criteria,pages(),read)).companies.length,0);
+});
+test('Research employee ranges must be proven and wholly within the requested range; not guessed from dates or plus signs',async()=>{
+  const c=company();c.employeeRange={min:11,max:100};c.checks[2].source!.quote='Our team has 11-100 employees.';
+  const wider=async(url:string)=>({url,html:html(0).replace('We have 20 employees.','Our team has 11-100 employees.')});
+  assert.equal((await mod.groundResearch({companies:[c]},'TW',criteria,pages(),wider)).companies[0]?.research?.classification,'needs_confirmation');
+  c.employeeRange={min:100,max:100};c.checks[2].source!.quote='We have 20 employees.';
+  assert.equal((await mod.groundResearch({companies:[c]},'TW',criteria,pages(),read)).companies[0]?.research?.classification,'needs_confirmation');
+  c.employeeRange={min:20,max:20};c.checks[2].source!.quote='We have 20+ employees.';
+  const plus=async(url:string)=>({url,html:html(0).replace('20 employees','20+ employees')});
+  assert.equal((await mod.groundResearch({companies:[c]},'TW',criteria,pages(),plus)).companies[0]?.research?.classification,'needs_confirmation');
+  const noContact=async(url:string)=>({url,html:html(0).replace(/<form>[\s\S]*?<\/form>/,'')});
+  assert.equal((await mod.groundResearch({companies:[company()]},'TW',criteria,pages(),noContact)).companies.length,0);
+});
+test('Research provider selection is explicit and QA-only rollout never enables other members',()=>{
+ const load=pdfRuntime({'server-only':{}},{process:{env:{...environment,PROSPECT_AI_QA_USERS:'qa-a,qa-b'}}});
+ const config=load<typeof import('../src/lib/prospecting/research-config')>('src/lib/prospecting/research-config.ts');
+ assert.equal(config.researchEnabled('qa-a'),true);assert.equal(config.researchEnabled('someone'),false);assert.equal(config.legacySubmissionsDisabled(),true);
+});
+test('Durable research admission, paid checkpoints, unknown costs and qualification billing', {skip:!process.env.ROLL_REWARDS_TEST_DATABASE_URL},async t=>{
+ const connectionString=process.env.ROLL_REWARDS_TEST_DATABASE_URL!;assert(new URL(connectionString).pathname.startsWith('/roll_rewards_qa'));
+ const db=new PrismaClient({adapter:new PrismaPg({connectionString,max:6})});const users:string[]=[],orders:string[]=[];let calls=0, partial=false, crash=false, zero=false, countFailure=false;
+ const realContact=runtime()<typeof import('../src/lib/prospecting/contact')>('src/lib/prospecting/contact.ts');
+ class Fake {messages={countTokens:async()=>{if(countFailure)throw Object.assign(Error("Unauthorized private key"),{status:401});return {input_tokens:1000};},create:async(p:{tools:{name:string}[]})=>{calls++;if(crash)throw Error('private secret');const search=p.tools.some(t=>t.name==='web_search');return {content:search?[{type:'web_search_tool_result',content:Array.from({length:5},(_,i)=>({url:site(i)+'/about'}))},{type:'tool_use',name:'candidate_shortlist',input:{candidates:Array.from({length:zero?0:5},(_,i)=>({name:name(i),urls:[site(i)+'/about']}))}}]:[{type:'tool_use',name:'assess_buyers',input:{companies:Array.from({length:5},(_,i)=>{const c=company(i);if(partial&&i>=2){c.employeeRange=null;c.checks[2]={...c.checks[2],status:'unknown',source:null};}return c;})}}],usage:{input_tokens:1000,output_tokens:500,server_tool_use:{web_search_requests:search?2:0}},_request_id:'test-trace'};}};}
+ const load=runtime({'@/lib/prisma':{prisma:db},'@anthropic-ai/sdk':Fake,'@/lib/prospecting/schedule':{invalidateProspectingSchedule(){}},'@/lib/network/access':{features:async()=>({prospects:true}),networkAccount:async()=>({effectivePlan:'business'})},'./contact':{readPublicPage:read,verifyCompany:realContact.verifyCompany}});
+ const service=load<typeof import('../src/lib/prospecting/service')>('src/lib/prospecting/service.ts'),worker=load<typeof import('../src/lib/prospecting/worker')>('src/lib/prospecting/worker.ts'),budget=load<typeof import('../src/lib/prospecting/research-budget')>('src/lib/prospecting/research-budget.ts');
+ async function create(){const u=await db.user.create({data:{email:`research-${randomUUID()}@example.invalid`,plan:'business'}});users.push(u.id);return u.id;}
+ const body=()=>({requestId:randomUUID(),provider:'anthropic_research' as const,pricingVersion:1,revision:0,country:'TW',description:'Taiwan B2B SaaS companies',criteria,count:5 as const});
+ async function tick(uid:string,id:string){await db.prospectingOrder.update({where:{id},data:{nextAttemptAt:new Date(0)}});await worker.runProspecting(uid);}
+ try {
+ await t.test('Same request keeps one order and five qualified companies capture once',async()=>{
+  const uid=await create(),b=body();const o=await service.createProspectOrder(uid,b);orders.push(o.id);assert.equal((await service.createProspectOrder(uid,b)).id,o.id);
+  for(let i=0;i<3;i++)await tick(uid,o.id);
+  const v=await service.getProspectOrder(uid,o.id);assert.equal(v.usable,5);assert.equal(v.qualifiedCount,5);assert.equal(v.tokenFee?.status,'captured');assert.equal(calls,2);
+  await worker.recheckProspectOrder(uid,o.id);assert.equal(calls,2);assert.equal((await service.getProspectOrder(uid,o.id)).tokenFee?.status,'captured');
+ });
+ await t.test('Crash after paid checkpoint reuses the same result without a second paid search',async()=>{
+  const uid=await create(),o=await service.createProspectOrder(uid,body());orders.push(o.id);
+  const token=randomUUID();await db.prospectingOrder.update({where:{id:o.id},data:{leaseToken:token}});
+  const before=calls, params={model:'claude-haiku-5-5',max_tokens:6000,messages:[],tools:[{type:'web_search_20250305',name:'web_search',max_uses:2}]} as never;
+  const first=await budget.paidResearchCall(o.id,token,'search1',params);
+  assert.deepEqual(JSON.parse(JSON.stringify(await budget.paidResearchCall(o.id,token,'search1',params))),JSON.parse(JSON.stringify(first)));assert.equal(calls,before+1);
+  await db.prospectingOrder.update({where:{id:o.id},data:{leaseToken:null}});
+  for(let i=0;i<3;i++)await tick(uid,o.id);
+  assert.equal(calls,before+2);assert.equal((await service.getProspectOrder(uid,o.id)).qualifiedCount,5);
+ });
+ await t.test('Authorization failure before generation costs zero and releases member and platform holds',async()=>{
+  countFailure=true;const uid=await create(),o=await service.createProspectOrder(uid,body());orders.push(o.id);const before=calls;
+  await tick(uid,o.id);countFailure=false;assert.equal(calls,before);
+  const v=await service.getProspectOrder(uid,o.id);assert.equal(v.status,'failed');assert.equal(v.tokenFee?.status,'released');assert(!JSON.stringify(v).includes('private key'));
+  const spend=await db.prospectingResearchSpend.findUniqueOrThrow({where:{orderId:o.id}});assert.equal(spend.costMicros,0);assert.equal(spend.heldMicros,0);
+ });
+ await t.test('No grounded candidates completes with zero delivery and returns the hold without filler',async()=>{
+  zero=true;const uid=await create(),o=await service.createProspectOrder(uid,body());orders.push(o.id);const before=calls;
+  for(let i=0;i<6;i++)await tick(uid,o.id);zero=false;
+  const v=await service.getProspectOrder(uid,o.id);assert.equal(v.usable,0);assert.equal(v.delivered,0);assert.equal(v.tokenFee?.status,'released');assert.equal(calls,before+2);
+ });
+ await t.test('Two qualified plus three unconfirmed retain leads and refund; no late capture on recheck',async()=>{
+  partial=true;const uid=await create(),o=await service.createProspectOrder(uid,body());orders.push(o.id);
+  for(let i=0;i<6;i++)await tick(uid,o.id);
+  const v=await service.getProspectOrder(uid,o.id);assert.equal(v.usable,5);assert.equal(v.qualifiedCount,2);assert.equal(v.pendingCount,3);assert.equal(v.tokenFee?.status,'released');
+  const before=calls;await worker.recheckProspectOrder(uid,o.id);assert.equal(calls,before);assert.equal((await service.getProspectOrder(uid,o.id)).tokenFee?.status,'released');
+  const spend=await db.prospectingResearchSpend.findUniqueOrThrow({where:{orderId:o.id}});assert(spend.costMicros>0);assert.equal(spend.heldMicros,0);
+ });
+ await t.test('Uncertain paid call holds platform money even after member refund and account cleanup',async()=>{
+  crash=true;const uid=await create(),o=await service.createProspectOrder(uid,body());orders.push(o.id);await tick(uid,o.id);const before=calls;await tick(uid,o.id);assert.equal(calls,before);
+  assert.equal((await service.getProspectOrder(uid,o.id)).tokenFee?.status,'released');await db.user.delete({where:{id:uid}});
+  const spend=await db.prospectingResearchSpend.findUniqueOrThrow({where:{orderId:o.id}});assert.equal(spend.state,'unknown');assert.equal(spend.heldMicros,3000000);
+ });
+ await t.test('Monthly cap is enforced transactionally before any member Token hold',async()=>{
+  const left=(await budget.researchBudget(db as never)).remainingMicros, id=randomUUID();orders.push(id);await db.prospectingResearchSpend.create({data:{orderId:id,period:new Date().toISOString().slice(0,7),costMicros:left-4000000,heldMicros:0,state:'settled'}});
+  crash=false;const applicants=await Promise.all([create(),create()]);
+  const outcomes=await Promise.allSettled(applicants.map(uid=>service.createProspectOrder(uid,body())));
+  assert.equal(outcomes.filter(r=>r.status==='fulfilled').length,1);for(const r of outcomes)if(r.status==='fulfilled')orders.push(r.value.id);
+  const uid=await create();await assert.rejects(service.createProspectOrder(uid,body()),/budget/);assert.equal(await db.tokenReservation.count({where:{userId:uid}}),0);
+  assert((await budget.researchBudget(db as never)).remainingMicros<3000000);
+ });
+ }finally{await db.user.deleteMany({where:{id:{in:users}}});await db.prospectingResearchSpend.deleteMany({where:{orderId:{in:orders}}});await db.$disconnect();}
+});

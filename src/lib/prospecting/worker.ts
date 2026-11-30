@@ -1,3 +1,7 @@
+import { researchRequest, researchTick, recheckResearch } from "./research";
+import { researchSelected, legacySubmissionsDisabled } from "./research-config";
+import { finishResearchSpend } from "./research-budget";
+import { researchQualified } from "./research-contract";
 import "server-only";
 import { resourceFee, settleTokens } from "@/lib/tokens/service";
 import { expireTokens } from "@/lib/tokens/expiry";
@@ -32,6 +36,7 @@ async function ownedUpdate(id: string, token: string, data: Prisma.ProspectingOr
   if (!saved.count) throw new ProspectingError("訂單由另一處理程序接手，請重新讀取 / Order processing lease changed; reload", 409, "lease_changed");
 }
 async function completeCheck(order: ProspectingOrder, token: string) {
+  if (researchRequest(order.providerRequest)) { await completeResearch(order, token, await recheckResearch(order), true); return; }
   const backup = Boolean(backupRequest(order.providerRequest));
   const pending = order.providerResult as { raw?: unknown; urls?: string[] } | null;
   if (backup && pending?.raw && pending.urls) {
@@ -142,7 +147,36 @@ async function processBackup(order: ProspectingOrder, token: string) {
   await ownedUpdate(order.id, token, { status: "checking", providerRequest: json({ ...request, costMicros: research.costMicros }), providerResult: json({ provider: backupProvider, raw: research.raw, urls: research.urls, diagnostics: research.diagnostics, companies: [] }) });
   return false;
 }
+async function completeResearch(order: ProspectingOrder, token: string, result: { companies: PublicProspect[]; rejections: Record<string, number>; raw?: unknown; pages?: unknown }, recheck = false) {
+  await prisma.$transaction(async raw => {
+    const tx = raw as unknown as Prisma.TransactionClient;
+    await lockMember(tx, order.userId);
+    const fresh = await tx.prospectingOrder.findUniqueOrThrow({ where: { id: order.id } });
+    if (fresh.leaseToken !== token) throw new ProspectingError("搜尋處理權已變更 / Research lease changed", 409, "lease_changed");
+    const fee = await resourceFee(tx, "search", order.id), context = await exclusions(order.userId, tx);
+    const frozen = (fee?.metadata as { exclusions?: string[] } | undefined)?.exclusions || [];
+    const companies = uniqueProspects(result.companies, recheck ? frozen : [...frozen, ...context.names]).sort((a,b) => Number(researchQualified(b)) - Number(researchQualified(a))).slice(0, order.count);
+    const qualified = companies.filter(researchQualified).length;
+    // Rechecks never change a historical financial decision or consume a POC again.
+    if (!recheck && fee) await settleTokens(tx, fee.id, qualified === order.count ? "capture" : "refund", qualified === order.count ? "五家條件與聯絡來源均符合 / Five companies fully verified" : "完全符合不足五家，原預扣退回 / Fewer than five fully qualified; hold returned", true);
+    if (!recheck && order.poc && qualified === order.count && !await tx.prospectingTrialGrant.findUnique({ where: { userId: order.userId } })) await tx.prospectingTrialGrant.create({ data: { userId: order.userId, orderId: order.id } });
+    await tx.prospectingOrder.update({ where: { id: order.id }, data: { result: json(companies), rejections: json(result.rejections), status: companies.length || recheck ? "completed" : "failed", checkedAt: new Date(), ...(!recheck ? { reservedCount: 0, deliveredCount: companies.length, deliveredAt: companies.length ? new Date() : null, providerResult: json({ provider: "anthropic_research", raw: result.raw, pages: result.pages }) } : {}),
+      failureCode: !recheck && qualified < order.count ? "delivery_refunded" : fresh.failureCode,
+      failureMessage: !recheck && qualified < order.count ? "完全符合不足五家，會員預扣已退回；待確認名單保留 / Fewer than five fully qualified; member hold returned, unconfirmed leads retained" : fresh.failureMessage,
+    } });
+    if (!recheck) await finishResearchSpend(tx, order.id);
+  });
+}
 async function processOrder(order: ProspectingOrder, token: string) {
+  if (researchRequest(order.providerRequest)) {
+    const rights = await eligibility(order.userId);
+    if (!rights.canSearch || order.poc && !rights.poc) throw new ProspectingError("搜尋資格已變更 / Research access changed", 403, "access_changed");
+    const result = await researchTick(order, token);
+    if (result) await completeResearch(order, token, result);
+    else await ownedUpdate(order.id, token, { status: "running", acceptedAt: order.acceptedAt || new Date(), nextAttemptAt: new Date(Date.now() + 1000) });
+    return true;
+  }
+  if (legacySubmissionsDisabled() && !backupRequest(order.providerRequest) && !order.providerOrderId && order.status !== "checking") throw new ProspectingError("Omrade 已停止新單；原預扣退回 / Omrade submissions retired; hold returned", 400, "provider_retired");
   if (order.status === "checking") { await completeCheck(order, token); return true; }
   if (backupRequest(order.providerRequest)) return processBackup(order, token);
   if (!order.omradeIcpId || !order.omradeIcpVersion) {
@@ -175,11 +209,12 @@ async function failedAttempt(order: ProspectingOrder, token: string, error: unkn
   if (!fresh || fresh.leaseToken !== token) return;
   const known = error instanceof ProspectingError, provider = error instanceof OmradeError;
   // Only an explicit rejection before acceptance releases a reservation. Never recreate an uncertain operation.
+  const research = researchRequest(fresh.providerRequest);
   const backup = Boolean(backupRequest(fresh.providerRequest));
-  const definite = backup && fresh.status !== "checking" || !fresh.providerOrderId && known && [400, 401, 402, 403, 404].includes(error.status);
+  const definite = research || backup && fresh.status !== "checking" || !fresh.providerOrderId && known && [400, 401, 402, 403, 404].includes(error.status);
   const delayed = Date.now() - (fresh.submittedAt || fresh.createdAt).getTime() > 40 * MINUTE_MS;
   const retry = Math.max(15, known ? error.retryAfter : 60, Math.min(300, 15 * 2 ** Math.min(fresh.attempts, 4)));
-  const message = backup ? known ? error.message : "AI 搜尋未完成，沒有自動重試；Token 預扣退回。若是連線或供應商問題請聯絡平台 / AI search did not complete; no automatic retry. Token hold returned; contact support for connection or provider issues" : known ? error.message : "搜尋暫時無法確認，原訂單及預留量保留，系統會重試 / Search unconfirmed; original order and reservation retained for retry";
+  const message = research ? known ? error.message : "AI 研究未完成，不自動重送；會員預扣退回 / AI research incomplete; no automatic retry, hold returned" : backup ? known ? error.message : "AI 搜尋未完成，沒有自動重試；Token 預扣退回。若是連線或供應商問題請聯絡平台 / AI search did not complete; no automatic retry. Token hold returned; contact support for connection or provider issues" : known ? error.message : "搜尋暫時無法確認，原訂單及預留量保留，系統會重試 / Search unconfirmed; original order and reservation retained for retry";
   await prisma.$transaction(async raw => {
     const tx = raw as unknown as Prisma.TransactionClient;
     await lockMember(tx, order.userId);
@@ -188,6 +223,7 @@ async function failedAttempt(order: ProspectingOrder, token: string, error: unkn
   await tx.prospectingOrder.updateMany({ where: { id: order.id, leaseToken: token }, data: { status: definite ? "failed" : fresh.status === "checking" ? "checking" : delayed ? "reconciling" : fresh.status,
     ...(definite ? { reservedCount: 0 } : {}), failureCode: known ? error.code : "processing_unconfirmed", failureMessage: message,
     ...(provider && error.requestId ? { providerRequestId: error.requestId } : {}), nextAttemptAt: new Date(Date.now() + retry * 1000) } });
+    if (definite && research) await finishResearchSpend(tx, order.id, true);
     if (definite) { const fee = await resourceFee(tx, "search", order.id); if (fee) await settleTokens(tx, fee.id, "refund", "搜尋確定未送出／被拒絕 / Search confirmed unsubmitted or rejected", true); }
   });
   if (definite && provider && error.status === 404 && order.audienceParentId) await prisma.prospectingWorkspace.updateMany({ where: { userId: order.userId, omradeIcpId: order.audienceParentId }, data: { omradeIcpId: null, omradeIcpVersion: null, audienceHash: null } });
@@ -195,14 +231,14 @@ async function failedAttempt(order: ProspectingOrder, token: string, error: unkn
 export async function runProspecting(userId?: string) {
   await expireTokens(userId);
   const omradeWorker = process.env.OMRADE_WORKER_ENABLED !== "false" && Boolean(process.env.OMRADE_API_KEY);
-  if ((process.env.OMRADE_WORKER_ENABLED === "false" || !process.env.OMRADE_API_KEY) && !process.env.PROSPECT_AI_BACKUP_UNTIL) return { enabled: false, processed: 0 };
-  const enabled = configured() || backupEnabled(), deadline = Date.now() + 200000; let processed = 0;
+  if ((process.env.OMRADE_WORKER_ENABLED === "false" || !process.env.OMRADE_API_KEY) && !process.env.PROSPECT_AI_BACKUP_UNTIL && !researchSelected() && !legacySubmissionsDisabled()) return { enabled: false, processed: 0 };
+  const enabled = researchSelected() ? Boolean(process.env.ANTHROPIC_API_KEY) : !legacySubmissionsDisabled() && (configured() || backupEnabled()), deadline = Date.now() + 200000; let processed = 0;
   const seen: string[] = [];
   while (processed < 5 && Date.now() < deadline - 105000) {
     const claimed = await prisma.$transaction(async raw => {
     const tx = raw as unknown as Prisma.TransactionClient;
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(537291735)::text`;
-      const order = await tx.prospectingOrder.findFirst({ where: { ...(userId ? { userId } : {}), id: { notIn: seen }, status: { in: activeOrderStatuses }, nextAttemptAt: { lte: new Date() }, OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }], AND: [...(!omradeWorker ? [{ providerRequest: { path: ["provider"], equals: backupProvider } }] : []), ...(!enabled ? [{ OR: [{ providerOrderId: { not: null } }, { providerRequest: { path: ["provider"], equals: backupProvider } }] }] : [])] }, orderBy: { nextAttemptAt: "asc" } });
+      const order = await tx.prospectingOrder.findFirst({ where: { ...(userId ? { userId } : {}), id: { notIn: seen }, status: { in: activeOrderStatuses }, nextAttemptAt: { lte: new Date() }, OR: [{ leaseUntil: null }, { leaseUntil: { lt: new Date() } }], AND: [...(!omradeWorker && !legacySubmissionsDisabled() ? [{ OR: [{ providerRequest: { path: ["provider"], equals: backupProvider } }, { providerRequest: { path: ["provider"], equals: "anthropic_research" } }] }] : []), ...(!enabled ? [{ OR: [{ providerOrderId: { not: null } }, { providerRequest: { path: ["provider"], equals: backupProvider } }, { providerRequest: { path: ["provider"], equals: "anthropic_research" } }, ...(legacySubmissionsDisabled() ? [{ providerOrderId: null }] : [])] }] : [])] }, orderBy: { nextAttemptAt: "asc" } });
       if (!order) return null;
       const token = randomUUID(); await tx.prospectingOrder.update({ where: { id: order.id }, data: { leaseToken: token, leaseUntil: new Date(Date.now() + leaseMs), attempts: { increment: 1 } } });
       return { order, token };

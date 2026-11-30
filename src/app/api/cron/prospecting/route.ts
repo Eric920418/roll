@@ -1,3 +1,4 @@
+import { researchSelected } from "@/lib/prospecting/research-config";
 import { timingSafeEqual } from "node:crypto";
 import { runProspecting } from "@/lib/prospecting/worker";
 import { prospectingFailure } from "@/lib/prospecting/http";
@@ -11,7 +12,7 @@ export async function GET(req: Request) {
     const next = await nextProspectingWorkAt();
     if (!next || Date.parse(next) > Date.now()) {
       console.info({ event: "prospecting.cron_idle", nextWorkAt: next });
-      return Response.json({ data: { enabled: configured(), processed: 0, idle: true } });
+      return Response.json({ data: { enabled: researchSelected() ? Boolean(process.env.ANTHROPIC_API_KEY) : configured(), processed: 0, idle: true } });
     }
     try {
       const data = await runProspecting();

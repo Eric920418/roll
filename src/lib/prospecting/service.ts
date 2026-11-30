@@ -1,3 +1,6 @@
+import { researchProvider, researchCriteriaSchema, researchQualified } from "./research-contract";
+import { researchEnabled, legacySubmissionsDisabled } from "./research-config";
+import { reserveResearch } from "./research-budget";
 import { memberTokenQuote } from "@/lib/credits/pricing";
 import { invalidateProspectingSchedule } from "@/lib/prospecting/schedule";
 import "server-only";
@@ -33,7 +36,7 @@ export async function exclusions(userId: string, tx: DB = prisma as unknown as D
     tx.onboardingProfile.findUnique({ where: { userId } }), tx.meetingNote.findMany({ where: { userId }, select: { insight: true } }),
     tx.contact.findMany({ where: { userId }, select: { company: true, notes: true } }), tx.deal.findMany({ where: { userId }, select: { title: true, validation: true } }),
   ]);
-  const names = [profile?.companyName || "", profile?.website || "", ...notes.map(n => (n.insight as { company?: unknown } | null)?.company).filter((v): v is string => typeof v === "string"), ...contacts.flatMap(c => [c.company || "", ...(c.notes?.startsWith("Omrade public source: ") ? [c.notes.match(/\nCompany: (https:\/\/\S+)/)?.[1] || ""] : [])]), ...deals.flatMap(d => {
+  const names = [profile?.companyName || "", profile?.website || "", ...notes.map(n => (n.insight as { company?: unknown } | null)?.company).filter((v): v is string => typeof v === "string"), ...contacts.flatMap(c => [c.company || "", ...(/^(?:Omrade|NOVA AI) public source: /.test(c.notes || "") ? [c.notes?.match(/\nCompany: (https:\/\/\S+)/)?.[1] || ""] : [])]), ...deals.flatMap(d => {
     const v = d.validation as { company?: unknown; prospect?: { name?: unknown; aliases?: unknown; website?: unknown } } | null;
     return [d.title, v?.company, v?.prospect?.name, v?.prospect?.website, ...(Array.isArray(v?.prospect?.aliases) ? v.prospect.aliases : [])].filter((s): s is string => typeof s === "string");
   })].filter(Boolean);
@@ -48,13 +51,14 @@ export async function exclusions(userId: string, tx: DB = prisma as unknown as D
 export function storedCompanies(order: Pick<ProspectingOrder, "result">) {
   const parsed = publicProspectSchema.array().safeParse(order.result); return parsed.success ? parsed.data : [];
 }
-export function orderView(order: ProspectingOrder, excluded: string[], workspace?: { country: string; description: string } | null) {
+export function orderView(order: ProspectingOrder, excluded: string[], workspace?: { country: string; description: string; criteria?: unknown } | null) {
   const verified = storedCompanies(order);
   const companies = uniqueProspects(verified, excluded);
-  return { provider: backupRequest(order.providerRequest) ? "anthropic_backup" : "omrade", qualifiedOnly: usesQualifiedOnly(order.providerRequest), id: order.id, submissionId: order.requestId, country: order.country, description: order.description, requested: order.count, delivered: order.deliveredCount, verified: verified.length, usable: companies.length, status: order.status, poc: order.poc, period: order.period,
+  return { provider: (order.providerRequest as { provider?: string } | null)?.provider === researchProvider ? researchProvider : backupRequest(order.providerRequest) ? "anthropic_backup" : "omrade", qualifiedCount: companies.filter(c => c.research ? researchQualified(c) : true).length, pendingCount: companies.filter(c => c.research?.classification === "needs_confirmation").length, qualifiedOnly: usesQualifiedOnly(order.providerRequest), id: order.id, submissionId: order.requestId, country: order.country, description: order.description, requested: order.count, delivered: order.deliveredCount, verified: verified.length, usable: companies.length, status: order.status, poc: order.poc, period: order.period,
+    researchStage: (order.providerRequest as { stage?: string } | null)?.stage || null,
     createdAt: order.createdAt.toISOString(), checkedAt: order.checkedAt?.toISOString() || null, nextAttemptAt: order.nextAttemptAt.toISOString(),
     needsRecheck: !order.checkedAt || Date.now() - order.checkedAt.getTime() >= 86400000,
-    stale: !order.checkedAt || Date.now() - order.checkedAt.getTime() >= 86400000 || Boolean(workspace && (workspace.country !== order.country || workspace.description !== order.description)),
+    stale: !order.checkedAt || Date.now() - order.checkedAt.getTime() >= 86400000 || Boolean(workspace && (workspace.country !== order.country || workspace.description !== order.description || researchCriteriaSchema.safeParse(workspace.criteria).success && JSON.stringify(workspace.criteria) !== JSON.stringify((order.audienceRequest as { criteria?: unknown }).criteria))),
     companies, rejections: order.rejections, error: order.failureMessage, code: order.failureCode, requestId: order.providerRequestId };
 }
 const emptyDelivery: Prisma.ProspectingOrderWhereInput = {
@@ -76,11 +80,13 @@ export async function prospectSnapshot(userId: string, cursor?: string, submissi
   const delivered = usage._sum.deliveredCount || 0, reserved = usage._sum.reservedCount || 0;
   const gift = rights.poc ? await prisma.tokenLedger.findUnique({ where: { eventKey: `poc:${userId}` } }) : null;
   const pricing = { ...tokens.pricing, searchFee: gift?.availableDelta || tokens.pricing.searchFee };
-  return { pricing, tokens: { available: tokens.available, reserved: tokens.reserved, ...(tokens.mode ? { mode: tokens.mode } : {}) }, enabled: configured() || backupEnabled(), provider: backupEnabled() ? "anthropic_backup" : "omrade", backupUntil: backupEnabled() ? backupUntil() : null, access: rights, workspace: { revision: values.revision, country: values.country, description: values.description, suggested },
+  const ai = researchEnabled(userId), legacy = !legacySubmissionsDisabled();
+  const icp = readIcp(context.profile?.icpDetails);
+  return { pricing, tokens: { available: tokens.available, reserved: tokens.reserved, ...(tokens.mode ? { mode: tokens.mode } : {}) }, enabled: ai || legacy && (configured() || backupEnabled()), provider: ai || !legacy ? researchProvider : backupEnabled() ? "anthropic_backup" : "omrade", backupUntil: backupEnabled() ? backupUntil() : null, access: rights, workspace: { revision: values.revision, country: values.country, description: values.description, suggested, criteria: researchCriteriaSchema.safeParse(workspace?.criteria).data || null, suggestedOffering: context.profile?.oneLinePitch || "", suggestedIndustry: icp?.who || "", suggestedRegion: icp?.location || "" },
     quota: { period: utcPeriod(), limit: pricing.monthlyCompanies, delivered, reserved, remaining: Math.max(0, pricing.monthlyCompanies - delivered - reserved) },
-    pending: pending ? orderView(pending, context.names, values) : null,
+    pending: pending ? orderView(pending, context.names, workspace || values) : null,
     failure: failure ? { ...orderView(failure, context.names, values), tokenFee: await feeView(failure.id) } : null,
-    orders: await Promise.all(orders.slice(0, 20).map(async o => ({ ...orderView(o, context.names, values), tokenFee: await feeView(o.id) }))), nextCursor: orders.length > 20 ? orders[19].id : null };
+    orders: await Promise.all(orders.slice(0, 20).map(async o => ({ ...orderView(o, context.names, workspace || values), tokenFee: await feeView(o.id) }))), nextCursor: orders.length > 20 ? orders[19].id : null };
 }
 export async function getProspectOrder(userId: string, id: string) {
   const [order, context, workspace] = await Promise.all([prisma.prospectingOrder.findFirst({ where: { id, userId } }), exclusions(userId), prisma.prospectingWorkspace.findUnique({ where: { userId } })]);
@@ -101,9 +107,13 @@ export async function createProspectOrder(userId: string, input: z.infer<typeof 
     if (input.planId && !await tx.actionPlan.findFirst({ where: { id: input.planId, userId, activeKey: userId, archivedAt: null }, select: { id: true } })) throw new ProspectingError("找不到本人有效計畫 / Active plan not found", 404, "plan_not_found");
     const pricing = await memberTokenQuote(tx, userId);
     if (input.pricingVersion !== pricing.version || input.count !== 5) throw new ProspectingError(`新搜尋固定五家公司，請重新載入確認報價 / New searches require five companies; reload and confirm current pricing`, input.pricingVersion && input.pricingVersion !== pricing.version ? 409 : 400, "pricing_confirmation_required");
-    const backup = backupEnabled();
-    if ((input.provider || "omrade") !== (backup ? backupProvider : "omrade")) throw new ProspectingError("搜尋服務已切換，請重載並重新同意傳送條件 / Search provider changed; reload and confirm consent", 409, "provider_confirmation_required");
-    if (!configured() && !backup) throw new ProspectingError("公司搜尋尚未開放，已存名單仍可查看 / Company search is not configured; saved lists remain readable", 503, "not_configured");
+    const research = researchEnabled(userId);
+    const legacy = !legacySubmissionsDisabled();
+    const backup = legacy && backupEnabled();
+    const provider = research || !legacy ? researchProvider : backup ? backupProvider : "omrade";
+    if ((input.provider || "omrade") !== provider) throw new ProspectingError("搜尋服務已切換，請重載並重新同意傳送條件 / Search provider changed; reload and confirm consent", 409, "provider_confirmation_required");
+    if (!research && (!legacy || !configured() && !backup)) throw new ProspectingError("公司搜尋尚未開放，已存名單仍可查看 / Company search is not configured; saved lists remain readable", 503, "not_configured");
+    const criteria = research ? researchCriteriaSchema.parse(input.criteria) : null;
     const rights = await eligibility(userId, tx);
     if (!rights.canSearch) throw new ProspectingError(rights.activeTrial && !rights.claimed ? "完成三家有效訪談後可領一次五家公司 / Complete three valid company interviews for one five-company POC" : "需要 NOVA 或有效既有權益；一般試用 POC 每帳號一次 / NOVA or valid existing entitlement required; trial POC is once per account", 403, "access_required");
     if (rights.poc && input.count !== 5) throw new ProspectingError("POC 每次限五家公司 / Trial POC is limited to five companies", 400, "poc_count");
@@ -115,7 +125,7 @@ export async function createProspectOrder(userId: string, input: z.infer<typeof 
     if ((monthly._sum.reservedCount || 0) + (monthly._sum.deliveredCount || 0) + input.count > pricing.monthlyCompanies) throw new ProspectingError("本月交付與預留量已達上限，請選較小批次或下個 UTC 月再試 / Monthly delivered and reserved limit reached; choose a smaller batch or retry next UTC month", 429, "member_quota");
     const context = await exclusions(userId, tx, true), definition = { description: input.description, countries: [input.country], industries: [], exclude_domains: context.domains, contact_requirement: "email_or_contact_page" };
     const audienceHash = hash(definition), sameAudience = workspace?.audienceHash === audienceHash && workspace.omradeIcpId && workspace.omradeIcpVersion;
-    await tx.prospectingWorkspace.upsert({ where: { userId }, create: { userId, country: input.country, description: input.description, revision: 1 }, update: { country: input.country, description: input.description, revision: { increment: 1 } } });
+    await tx.prospectingWorkspace.upsert({ where: { userId }, create: { userId, country: input.country, description: input.description, ...(criteria ? { criteria: json(criteria) } : {}), revision: 1 }, update: { country: input.country, description: input.description, ...(criteria ? { criteria: json(criteria) } : {}), revision: { increment: 1 } } });
     if (backup) {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(537291736)::text`;
       const previous = await backupOrders(tx), usage = backupUsage(previous);
@@ -123,8 +133,9 @@ export async function createProspectOrder(userId: string, input: z.infer<typeof 
       if (usage.attempts >= backupLimit || usage.committedMicros > backupBudgetMicros - backupHoldMicros && !previous.some(o => o.status === "running")) throw new ProspectingError("臨時 AI 搜尋名額或安全預算已用完，未扣點 / Temporary AI search capacity or safety budget exhausted; no Token charged", 429, "backup_budget_limit");
     }
     const order = await tx.prospectingOrder.create({ data: { userId, requestId: input.requestId, payloadHash, country: input.country, description: input.description, count: input.count, poc: rights.poc, period, reservedCount: input.count,
-      audienceRequest: json({ name: "NOVA confirmed buyer criteria", definition }), audienceKey: randomUUID(), audienceParentId: workspace?.omradeIcpId || null,
-      omradeIcpId: sameAudience ? workspace!.omradeIcpId : null, omradeIcpVersion: sameAudience ? workspace!.omradeIcpVersion : null, orderKey: randomUUID(), ...(backup ? { providerRequest: json({ provider: backupProvider, campaign: backupUntil(), model: backupModel, costMicros: 0 }) } : {}) } });
+      audienceRequest: json({ name: "NOVA confirmed buyer criteria", definition, ...(criteria ? { criteria } : {}) }), audienceKey: randomUUID(), audienceParentId: workspace?.omradeIcpId || null,
+      omradeIcpId: sameAudience ? workspace!.omradeIcpId : null, omradeIcpVersion: sameAudience ? workspace!.omradeIcpVersion : null, orderKey: randomUUID(), ...(research ? { providerRequest: json({ provider: researchProvider, version: 1, model: backupModel }) } : backup ? { providerRequest: json({ provider: backupProvider, campaign: backupUntil(), model: backupModel, costMicros: 0 }) } : {}) } });
+    if (research) await reserveResearch(tx, order.id, period);
     if (rights.poc && !await tx.tokenLedger.findUnique({ where: { eventKey: `poc:${userId}` } })) await grantTokens(tx, userId, pricing.searchFee, `poc:${userId}`, "一次公司搜尋 POC 贈額 / One-time search POC grant");
     await reserveTokens(tx, { userId, requestId: input.requestId, payloadHash, kind: "search", poc: rights.poc, resourceId: order.id, expiresAt: new Date(Date.now() + 86400000), metadata: { exclusions: context.names, ...(input.planId ? { planId: input.planId } : {}) } });
     return { id: order.id, status: order.status };
@@ -145,7 +156,7 @@ export async function addProspectContact(userId: string, orderId: string, compan
     const same = await tx.contact.findFirst({ where: { userId, company: { equals: company.name, mode: "insensitive" } } });
     if (same) return { id: same.id };
     const contact = await tx.contact.create({ data: { id, userId, name: company.contact.name || `${company.name} · Company contact`, company: company.name, email: company.contact.kind === "email" ? company.contact.value : null,
-      status: "lead", notes: `Omrade public source: ${company.contact.source}\nCompany: ${company.website}\n${company.contact.role || "Company contact; no named person confirmed"}` } });
+      status: "lead", notes: `${company.research ? "NOVA AI" : "Omrade"} public source: ${company.contact.source}\nCompany: ${company.website}\n${company.contact.role || "Company contact; no named person confirmed"}${company.research?.classification === "needs_confirmation" ? "\nTarget criteria require confirmation; not a fully qualified lead." : ""}` } });
     return { id: contact.id };
   });
 }
