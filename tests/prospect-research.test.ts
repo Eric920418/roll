@@ -209,3 +209,10 @@ test('An overseas parent with a Taipei branch cannot qualify as a Taiwan-based s
 test('Source excerpts retain intact emoji and remain PostgreSQL JSONB compatible after clipping', () => {
   assert.equal(mod.storageText("A\u0000B😀C\ud800D"), "A B😀C\uFFFDD");
 });
+
+test('Official evidence pages cover contact, identity and legal notices within three distinct navigations', () => {
+  const root = "https://buyer.example/";
+  const links = ["#contact", "/contact", "/contact#address", "/contact/form", "/about", "/privacy", "https://unrelated.example/about"];
+  const html = links.map(href => '<a href="' + href + '">link</a>').join("");
+  assert.deepEqual(Array.from(mod.researchDetailLinks(root, html, root)), [root+"contact",root+"about",root+"privacy"]);
+});

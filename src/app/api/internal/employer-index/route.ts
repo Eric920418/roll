@@ -1,8 +1,11 @@
 import { timingSafeEqual, createHash } from "node:crypto";
 import { prisma } from "@/lib/prisma";
+import { browserMutationGuard } from "@/lib/security/http";
 import { currentEmployerIndex, indexKey } from "@/lib/prospecting/employer-index";
 
 export async function PUT(request: Request) {
+  const blocked = browserMutationGuard(request);
+  if (blocked) return blocked;
   const secret = process.env.PROSPECT_EMPLOYER_INDEX_TOKEN;
   const hash = (value: string) => createHash("sha256").update(value).digest();
   if (!secret || !timingSafeEqual(hash(request.headers.get("authorization") || ""), hash("Bearer " + secret))) {

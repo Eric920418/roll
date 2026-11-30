@@ -44,7 +44,7 @@ console.log(JSON.stringify(counts));
 if (observed.size < 10) throw new Error("Insufficient readable employer profiles to refresh index");
 const r = await fetch("https://rollon.com.tw/api/internal/employer-index", {
   method: "PUT", redirect: "error", signal: AbortSignal.timeout(20000),
-  headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+  headers: { Origin: "https://rollon.com.tw", Authorization: "Bearer " + token, "Content-Type": "application/json" },
   body: JSON.stringify({ checkedAt, entries: [...observed.values()] }),
 });
 if (!r.ok) throw new Error("Index update HTTP " + r.status);
