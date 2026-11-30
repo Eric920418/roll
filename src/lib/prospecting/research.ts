@@ -8,7 +8,6 @@ import { prisma } from "@/lib/prisma";
 import { countryLabel } from "@/lib/member-options";
 import { prospectKey, prospectShortlistSchema, publicWebsite, taiwanEvidence } from "@/lib/validation/prospect-schema";
 import { currentEmployerIndex, indexKey } from "./employer-index";
-import { readEmployerProfile } from "./employer-search";
 import { readPublicPage, verifyCompany } from "./contact";
 import { researchCriteriaSchema, requiredChecks, researchCheckSchema, extractionSchema, extractedCompanySchema, researchProvider, type ExtractedCompany, type ResearchCriteria } from "./research-contract";
 import { paidResearchCall, saveResearchCheckpoint, researchCheckpoint } from "./research-budget";
@@ -17,7 +16,10 @@ import { ProspectingError, uniqueProspects, type PublicProspect } from "./schema
 
 export const researchRequest = (value: unknown) => Boolean(value && typeof value === "object" && "provider" in value && value.provider === researchProvider);
 export const plainResearchText = (html: string) => html.replace(/<!--[\s\S]*?-->/g, " ").replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " ").replace(/&#(?:x([0-9a-f]+)|(\d+));?/gi, (_, h, d) => { const n = parseInt(h || d, h ? 16 : 10); return n <= 0x10ffff ? String.fromCodePoint(n) : ""; }).replace(/&nbsp;|&#160;/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/\s+/g, " ").trim();
-const normal = (v: string) => v.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+// PostgreSQL JSONB rejects NUL and isolated UTF-16 surrogates. Web pages may
+// contain either, including when we trim text in the middle of an emoji.
+export const storageText = (value: string) => value.replaceAll(String.fromCharCode(0), " ").replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
+const normal = (v: string) => storageText(v).normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 const host = (v: string) => new URL(v).hostname.toLowerCase().replace(/^www\./, "");
 const official = (url: string, website: string) => publicWebsite(url) && (host(url) === host(website) || host(url).endsWith("." + host(website)));
 export const researchDirectoryDomains = ["tracxn.com", "aeroleads.com", "linkedin.com", "crunchbase.com", "zoominfo.com", "apollo.io", "clutch.co", "g2.com", "capterra.com", "goodfirms.co", "kompass.com", "ensun.io", "104.com.tw", "findit.org.tw", "findit.sme.gov.tw", "facebook.com", "instagram.com", "wikipedia.org", "yourator.co", "cake.me", "wellfound.com", "medium.com", "vocus.cc", "bnext.com.tw", "moneydj.com", "sunrisemedium.com", "startuptaiwan.org", "digitimes.com.tw", "cio.com.tw"];
@@ -98,7 +100,7 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
       for (const ref of refs) {
         if (known.has(ref.url) && employerProfile(ref.url)) {
           if (ref !== checks.find(k => k.key === "employees")?.source) return reject("untrusted_source");
-          const page = read === readPublicPage ? await readEmployerProfile(ref.url) : await cachedRead(ref.url, new URL(ref.url).origin);
+          const page = read === readPublicPage ? null : await cachedRead(ref.url, new URL(ref.url).origin);
           const snapshot = indexed?.entries.find(e => e.url === ref.url && host(e.website) === host(c.website));
           const field = page ? employerSize(page.url, page.html) : snapshot;
           if (!page && snapshot && indexed) {
@@ -175,10 +177,9 @@ async function collectPages(candidates: Shortlist[], urls: string[], excluded: s
       let website = new URL(target).origin;
       const evidence: ResearchPage[] = [];
       if (employerProfile(target)) {
-        let field = knownSizes.get(target);
+        const field = knownSizes.get(target);
         if (!field) {
-          const profile = await readEmployerProfile(target);
-          field = profile && employerSize(profile.url, profile.html) || undefined;
+          return [];
         }
         if (!field || excluded.some(d => host(field.website) === d || host(field.website).endsWith("." + d))) return [];
         website = field.website;
@@ -201,7 +202,7 @@ async function collectPages(candidates: Shortlist[], urls: string[], excluded: s
         source = await readPublicPage(links[0], website); if (!source) return [];
       }
       if (excluded.some(d => host(website) === d || host(website).endsWith("." + d))) return [];
-      const found = [source], links = [...source.html.matchAll(/href\s*=\s*["']([^"']{1,2000})["']/gi)].flatMap(m => { try { const u = new URL(m[1].replaceAll("&amp;", "&"), source.url).href; return official(u, website) && /about|contact|company|聯絡|關於|聯繫/i.test(u) ? [u] : []; } catch { return []; } });
+      const found = [source], links = [...source.html.matchAll(/href\s*=\s*["']([^"']{1,2000})["']/gi)].flatMap(m => { try { const u = new URL(m[1].replaceAll("&amp;", "&"), source.url).href; return official(u, website) && /about|contact|company|careers?|our-team|join-us|聯絡|關於|聯繫|人才招募/i.test(u) ? [u] : []; } catch { return []; } });
       const extra = [...new Set([website, ...links])].filter(u => u.replace(/\/$/, "") !== source.url.replace(/\/$/, "")).slice(0, 3);
       const extraPages = await Promise.all(extra.map(url => readPublicPage(url, website)));
       for (const page of extraPages) if (page) found.push(page);
@@ -264,8 +265,7 @@ export async function researchTick(order: ProspectingOrder, token: string) {
       for (let i = 0; i < profiles.length && pool.length < 10 && Date.now() < deadline; i += 6) {
         const batch = await Promise.all(profiles.slice(i, i + 6).map(async candidate => {
           const cached = candidate as {name: string; url: string; website?: string; quote?: string};
-          const profile = cached.website ? null : await readEmployerProfile(candidate.url);
-          const field = cached.website && cached.quote ? {website: cached.website, quote: cached.quote} : profile && employerSize(profile.url, profile.html);
+          const field = cached.website && cached.quote ? {website: cached.website, quote: cached.quote} : null;
           if (!field) return null;
           const bounds = field.quote.replaceAll(",", "").match(/\d+/g)?.map(Number) || [];
           if (bounds[0] < (criteria.employeeMin ?? 0) || bounds.at(-1)! > (criteria.employeeMax ?? Infinity)) return null;
@@ -284,7 +284,10 @@ export async function researchTick(order: ProspectingOrder, token: string) {
     const domains = [...new Set(pages.map(p => p.website))];
     for (const domain of domains) {
       const group = pages.filter(p => p.website === domain), limit = Math.floor(50000 / domains.length / group.length);
-      for (const page of group) if (page.text.length > limit) page.text = page.text.slice(0, Math.floor(limit / 2)) + " " + page.text.slice(-Math.max(0, Math.ceil(limit / 2) - 1));
+      for (const page of group) {
+        if (page.text.length > limit) page.text = page.text.slice(0, Math.floor(limit / 2)) + " " + page.text.slice(-Math.max(0, Math.ceil(limit / 2) - 1));
+        page.text = storageText(page.text);
+      }
     }
     await saveResearchCheckpoint(order.id, token, { [`pages${round}`]: pages, [`profilesCheckedAndInRange${round}`]: available.size });
     if (pages.length) {

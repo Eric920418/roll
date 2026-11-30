@@ -205,3 +205,7 @@ test('An overseas parent with a Taipei branch cannot qualify as a Taiwan-based s
   const grounded = await mod.groundResearch({companies: [c]}, 'TW', criteria, pages(), read, 'Taiwan-based SaaS startups');
   assert.equal(grounded.rejections.foreign_headquarters, 1);
 });
+
+test('Source excerpts retain intact emoji and remain PostgreSQL JSONB compatible after clipping', () => {
+  assert.equal(mod.storageText("A\u0000B😀C\ud800D"), "A B😀C\uFFFDD");
+});
