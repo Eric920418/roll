@@ -178,7 +178,10 @@ async function processOrder(order: ProspectingOrder, token: string) {
     // allow another member's order, never a second phase of this same order.
     return Boolean(result);
   }
-  if (legacySubmissionsDisabled() && !backupRequest(order.providerRequest) && !order.providerOrderId && order.status !== "checking") throw new ProspectingError("Omrade 已停止新單；原預扣退回 / Omrade submissions retired; hold returned", 400, "provider_retired");
+  if (legacySubmissionsDisabled() && !backupRequest(order.providerRequest) && !order.providerOrderId && order.status !== "checking") {
+    if (order.submittedAt) throw new ProspectingError("Omrade 已停止新單；先前送出結果不明，保留原單與預扣供管理員核對，不重送 / Omrade retired; previous submission unconfirmed, original order and hold retained for reconciliation, no resubmission", 503, "retired_order_unconfirmed", 3600);
+    throw new ProspectingError("Omrade 已停止新單；原預扣退回 / Omrade submissions retired; hold returned", 400, "provider_retired");
+  }
   if (order.status === "checking") { await completeCheck(order, token); return true; }
   if (backupRequest(order.providerRequest)) return processBackup(order, token);
   if (!order.omradeIcpId || !order.omradeIcpVersion) {
@@ -222,7 +225,7 @@ async function failedAttempt(order: ProspectingOrder, token: string, error: unkn
     await lockMember(tx, order.userId);
     const owned = await tx.prospectingOrder.findUniqueOrThrow({ where: { id: order.id } });
     if (owned.leaseToken !== token) return;
-  await tx.prospectingOrder.updateMany({ where: { id: order.id, leaseToken: token }, data: { status: definite ? "failed" : fresh.status === "checking" ? "checking" : delayed ? "reconciling" : fresh.status,
+  await tx.prospectingOrder.updateMany({ where: { id: order.id, leaseToken: token }, data: { status: definite ? "failed" : known && error.code === "retired_order_unconfirmed" ? "reconciling" : fresh.status === "checking" ? "checking" : delayed ? "reconciling" : fresh.status,
     ...(definite ? { reservedCount: 0 } : {}), failureCode: known ? error.code : "processing_unconfirmed", failureMessage: message,
     ...(provider && error.requestId ? { providerRequestId: error.requestId } : {}), nextAttemptAt: new Date(Date.now() + retry * 1000) } });
     if (definite && research) await finishResearchSpend(tx, order.id, true);

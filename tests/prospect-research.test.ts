@@ -69,6 +69,17 @@ test('Durable research admission, paid checkpoints, unknown costs and qualificat
  const body=()=>({requestId:randomUUID(),provider:'anthropic_research' as const,pricingVersion:1,revision:0,country:'TW',description:'Taiwan B2B SaaS companies',criteria,count:5 as const});
  async function tick(uid:string,id:string){await db.prospectingOrder.update({where:{id},data:{nextAttemptAt:new Date(0)}});await worker.runProspecting(uid);}
  try {
+ await t.test('Retiring Omrade refunds unsubmitted orders but preserves uncertain previous submissions for reconciliation',async()=>{
+  const oldEnv={OMRADE_API_KEY:'test-never-sent',OMRADE_ENABLED:'true'};
+  const oldLoad=pdfRuntime({'server-only':{},'@/lib/prisma':{prisma:db},'@/lib/prospecting/schedule':{invalidateProspectingSchedule(){}},'@/lib/network/access':{features:async()=>({prospects:true}),networkAccount:async()=>({effectivePlan:'business'})}},{process:{env:oldEnv}});
+  const oldService=oldLoad<typeof import('../src/lib/prospecting/service')>('src/lib/prospecting/service.ts');
+  for(const submitted of [false,true]){
+   const uid=await create(),o=await oldService.createProspectOrder(uid,{...body(),provider:'omrade'});orders.push(o.id);
+   if(submitted)await db.prospectingOrder.update({where:{id:o.id},data:{submittedAt:new Date()}});
+   const before=calls;await tick(uid,o.id);assert.equal(calls,before);
+   const v=await service.getProspectOrder(uid,o.id);assert.equal(v.status,submitted?'reconciling':'failed');assert.equal(v.tokenFee?.status,submitted?'reserved':'released');
+  }
+ });
  await t.test('Same request keeps one order and five qualified companies capture once',async()=>{
   const uid=await create(),b=body();const o=await service.createProspectOrder(uid,b);orders.push(o.id);assert.equal((await service.createProspectOrder(uid,b)).id,o.id);
   for(let i=0;i<3;i++)await tick(uid,o.id);
