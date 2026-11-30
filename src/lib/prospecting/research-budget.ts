@@ -83,10 +83,15 @@ export async function paidResearchCall(orderId: string, token: string, stage: st
   let dispatched = false;
   try {
     const client = new Anthropic(anthropicOptions({ timeout: search ? 65000 : 85000, maxRetries: 0 }));
-    const counted = await client.messages.countTokens({ model, messages: params.messages, system: params.system, tools: params.tools }, { timeout: 10000 });
+    // SDK 0.110 predates Sonnet 5.5's between_tools type. The current wire
+    // contract rejects disabled/forced tool use; validate the same configuration
+    // through the free count endpoint before dispatching generation.
+    const thinking = (search ? { type: "disabled" } : { type: "between_tools" }) as Anthropic.ThinkingConfigParam;
+    const output_config = { ...params.output_config, effort: "medium" as const };
+    const counted = await client.messages.countTokens({ model, messages: params.messages, system: params.system, tools: params.tools, tool_choice: params.tool_choice, thinking, output_config }, { timeout: 10000 });
     if (!Number.isSafeInteger(counted.input_tokens) || counted.input_tokens < 0 || counted.input_tokens > 80000) throw new ProspectingError("研究輸入超過安全大小 / Research input exceeds safe token size", 400, "research_input_limit");
     dispatched = true;
-    const response = await client.messages.create({ ...params, max_tokens: Math.min(params.max_tokens, 8000), model, thinking: { type: "disabled" } });
+    const response = await client.messages.create({ ...params, max_tokens: Math.min(params.max_tokens, 8000), model, thinking, output_config });
     if (!response.usage || search && !Number.isInteger(response.usage.server_tool_use?.web_search_requests)) throw new Error("Missing usage");
     const cost = researchUsageCost(response.usage, model);
     // Persist only tool input/citations/URLs needed by this workflow, never API credentials.
@@ -102,10 +107,17 @@ export async function paidResearchCall(orderId: string, token: string, stage: st
     await prisma.prospectingOrder.updateMany({ where: { id: orderId, leaseToken: token }, data: { providerRequestId: response._request_id || null } });
     return saved;
   } catch (error) {
-    if (dispatched) await prisma.prospectingResearchSpend.updateMany({ where: { orderId, state: "running" }, data: { state: "unknown" } });
-    else await saveResearchCheckpoint(orderId, token, { inFlight: null });
-    const e = error as { status?: number; _request_id?: string };
-    throw new ProspectingError(`AI 搜尋未完成${e.status ? `（HTTP ${e.status}）` : ""}，不自動重送；會員預扣退回 / AI research failed; no automatic retry, member hold returned`, 503, "research_call_unconfirmed");
+    const e = error as { status?: number; requestID?: string; error?: { error?: { type?: string; message?: string } } };
+    const type = e.error?.error?.type, raw = e.error?.error?.message;
+    const detail = typeof raw === "string" ? raw.replace(/sk-ant-[\w-]+/g, "[redacted]").replace(/postgres(?:ql)?:\/\/[^\s"']+/g, "[database URL redacted]").slice(0, 1500) : "";
+    const requestId = typeof e.requestID === "string" && /^[\w-]{1,150}$/.test(e.requestID) ? e.requestID : undefined;
+    // An explicit invalid-request response is a pre-generation rejection. A
+    // timeout/transport error remains unknown and retains the full platform hold.
+    const rejected = e.status === 400 && type === "invalid_request_error";
+    await saveResearchCheckpoint(orderId, token, { failure: { stage, status: e.status, type, detail, requestId }, ...(!dispatched || rejected ? { inFlight: null } : {}) });
+    if (dispatched && !rejected) await prisma.prospectingResearchSpend.updateMany({ where: { orderId, state: "running" }, data: { state: "unknown" } });
+    if (requestId) await prisma.prospectingOrder.updateMany({ where: { id: orderId, leaseToken: token }, data: { providerRequestId: requestId } });
+    throw new ProspectingError(`AI 搜尋未完成${e.status ? `（HTTP ${e.status}）` : ""}${detail ? `：${detail}` : ""}，不自動重送；會員預扣退回 / AI research failed; no automatic retry, member hold returned`, 503, "research_call_unconfirmed");
   }
 }
 export async function finishResearchSpend(tx: DB, orderId: string, cancelled = false) {

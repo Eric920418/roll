@@ -86,9 +86,11 @@ test('Research spending is metered using the actual search or extraction model',
 });
 test('Durable research admission, paid checkpoints, unknown costs and qualification billing', {skip:!process.env.ROLL_REWARDS_TEST_DATABASE_URL},async t=>{
  const connectionString=process.env.ROLL_REWARDS_TEST_DATABASE_URL!;assert(new URL(connectionString).pathname.startsWith('/roll_rewards_qa'));
- const db=new PrismaClient({adapter:new PrismaPg({connectionString,max:6})});const users:string[]=[],orders:string[]=[];let calls=0, partial=false, crash=false, zero=false, countFailure=false;
+ const db=new PrismaClient({adapter:new PrismaPg({connectionString,max:6})});const users:string[]=[],orders:string[]=[];let calls=0, partial=false, crash=false, zero=false, countFailure=false, invalidExtraction=false;
  const realContact=runtime()<typeof import('../src/lib/prospecting/contact')>('src/lib/prospecting/contact.ts');
- class Fake {messages={countTokens:async()=>{if(countFailure)throw Object.assign(Error("Unauthorized private key"),{status:401});return {input_tokens:1000};},create:async(p:{tools:{name:string}[]})=>{calls++;if(crash)throw Error('private secret');const search=p.tools.some(t=>t.name==='web_search');return {content:search?[{type:'web_search_tool_result',content:Array.from({length:zero?0:5},(_,i)=>({url:site(i)+'/about'}))},{type:'tool_use',name:'candidate_shortlist',input:{candidates:Array.from({length:zero?0:5},(_,i)=>({name:name(i),urls:[site(i)+'/about']}))}}]:[{type:'tool_use',name:'assess_buyers',input:{companies:Array.from({length:5},(_,i)=>{const c=company(i);if(partial&&i>=2){c.employeeRange=null;c.checks[2]={...c.checks[2],status:'unknown',source:null};}return c;})}}],usage:{input_tokens:1000,output_tokens:500,server_tool_use:{web_search_requests:search?2:0}},_request_id:'test-trace'};}};}
+ type Call={tools:{name:string}[];model:string;thinking?:{type:string};tool_choice?:{type:string}};
+ const validateModel=(p:Call)=>{if(p.model==='claude-sonnet-5-5'){assert.equal(p.thinking?.type,'between_tools');assert.equal(p.tool_choice?.type,'auto');}};
+ class Fake {messages={countTokens:async(p:Call)=>{validateModel(p);if(countFailure)throw Object.assign(Error("Unauthorized private key"),{status:401});return {input_tokens:1000};},create:async(p:Call)=>{validateModel(p);calls++;if(crash)throw Error('private secret');const search=p.tools.some(t=>t.name==='web_search');if(invalidExtraction&&!search)throw Object.assign(Error('Rejected'),{status:400,requestID:'req-test-rejected',error:{error:{type:'invalid_request_error',message:'Unsupported parameter sk-ant-test-private'}}});return {content:search?[{type:'web_search_tool_result',content:Array.from({length:zero?0:5},(_,i)=>({url:site(i)+'/about'}))},{type:'tool_use',name:'candidate_shortlist',input:{candidates:Array.from({length:zero?0:5},(_,i)=>({name:name(i),urls:[site(i)+'/about']}))}}]:[{type:'tool_use',name:'assess_buyers',input:{companies:Array.from({length:5},(_,i)=>{const c=company(i);if(partial&&i>=2){c.employeeRange=null;c.checks[2]={...c.checks[2],status:'unknown',source:null};}return c;})}}],usage:{input_tokens:1000,output_tokens:500,server_tool_use:{web_search_requests:search?2:0}},_request_id:'test-trace'};}};}
  const load=runtime({'@/lib/prisma':{prisma:db},'@anthropic-ai/sdk':Fake,'@/lib/prospecting/schedule':{invalidateProspectingSchedule(){}},'@/lib/network/access':{features:async()=>({prospects:true}),networkAccount:async()=>({effectivePlan:'business'})},'./contact':{readPublicPage:read,verifyCompany:realContact.verifyCompany}});
  const service=load<typeof import('../src/lib/prospecting/service')>('src/lib/prospecting/service.ts'),worker=load<typeof import('../src/lib/prospecting/worker')>('src/lib/prospecting/worker.ts'),budget=load<typeof import('../src/lib/prospecting/research-budget')>('src/lib/prospecting/research-budget.ts');
  async function create(){const u=await db.user.create({data:{email:`research-${randomUUID()}@example.invalid`,plan:'business'}});users.push(u.id);return u.id;}
@@ -132,6 +134,14 @@ test('Durable research admission, paid checkpoints, unknown costs and qualificat
   zero=true;const uid=await create(),o=await service.createProspectOrder(uid,body());orders.push(o.id);const before=calls;
   for(let i=0;i<6;i++)await tick(uid,o.id);zero=false;
   const v=await service.getProspectOrder(uid,o.id);assert.equal(v.usable,0);assert.equal(v.delivered,0);assert.equal(v.tokenFee?.status,'released');assert.equal(calls,before+2);
+ });
+ await t.test('A definite API format rejection preserves search cost, releases holds and exposes a redacted reason with trace',async()=>{
+  const uid=await create(),o=await service.createProspectOrder(uid,body());orders.push(o.id);await tick(uid,o.id);
+  const before=await db.prospectingResearchSpend.findUniqueOrThrow({where:{orderId:o.id}});
+  invalidExtraction=true;await tick(uid,o.id);invalidExtraction=false;
+  const v=await service.getProspectOrder(uid,o.id),after=await db.prospectingResearchSpend.findUniqueOrThrow({where:{orderId:o.id}});
+  assert.equal(v.status,'failed');assert.equal(v.tokenFee?.status,'released');assert.equal(v.requestId,'req-test-rejected');assert(v.error?.includes('Unsupported parameter'));assert(!v.error?.includes('sk-ant-test-private'));
+  assert.equal(after.costMicros,before.costMicros);assert(after.costMicros>0);assert.equal(after.heldMicros,0);assert.equal(after.state,'cancelled');
  });
  await t.test('Two qualified plus three unconfirmed retain leads and refund; no late capture on recheck',async()=>{
   partial=true;const uid=await create(),o=await service.createProspectOrder(uid,body());orders.push(o.id);
