@@ -82,9 +82,9 @@ export async function paidResearchCall(orderId: string, token: string, stage: st
   if (admitted.saved) return admitted.saved;
   let dispatched = false;
   try {
-    const client = new Anthropic(anthropicOptions({ timeout: 65000, maxRetries: 0 }));
-    const counted = await client.messages.countTokens({ model, messages: params.messages, system: params.system, tools: params.tools });
-    if (!Number.isSafeInteger(counted.input_tokens) || counted.input_tokens > 80000) throw new ProspectingError("研究輸入超過安全大小 / Research input exceeds safe token size", 400, "research_input_limit");
+    const client = new Anthropic(anthropicOptions({ timeout: search ? 65000 : 85000, maxRetries: 0 }));
+    const counted = await client.messages.countTokens({ model, messages: params.messages, system: params.system, tools: params.tools }, { timeout: 10000 });
+    if (!Number.isSafeInteger(counted.input_tokens) || counted.input_tokens < 0 || counted.input_tokens > 80000) throw new ProspectingError("研究輸入超過安全大小 / Research input exceeds safe token size", 400, "research_input_limit");
     dispatched = true;
     const response = await client.messages.create({ ...params, max_tokens: Math.min(params.max_tokens, 8000), model, thinking: { type: "disabled" } });
     if (!response.usage || search && !Number.isInteger(response.usage.server_tool_use?.web_search_requests)) throw new Error("Missing usage");

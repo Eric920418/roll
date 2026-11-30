@@ -237,9 +237,9 @@ export async function runProspecting(userId?: string) {
   await expireTokens(userId);
   const omradeWorker = process.env.OMRADE_WORKER_ENABLED !== "false" && Boolean(process.env.OMRADE_API_KEY);
   if ((process.env.OMRADE_WORKER_ENABLED === "false" || !process.env.OMRADE_API_KEY) && !process.env.PROSPECT_AI_BACKUP_UNTIL && !researchSelected() && !legacySubmissionsDisabled()) return { enabled: false, processed: 0 };
-  const enabled = researchSelected() ? Boolean(process.env.ANTHROPIC_API_KEY) : !legacySubmissionsDisabled() && (configured() || backupEnabled()), deadline = Date.now() + 200000; let processed = 0;
+  const enabled = researchSelected() ? Boolean(process.env.ANTHROPIC_API_KEY) : !legacySubmissionsDisabled() && (configured() || backupEnabled()), deadline = Date.now() + 220000; let processed = 0;
   const seen: string[] = [];
-  while (processed < 5 && Date.now() < deadline - 105000) {
+  while (processed < 5 && Date.now() < deadline - 150000) {
     const claimed = await prisma.$transaction(async raw => {
     const tx = raw as unknown as Prisma.TransactionClient;
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(537291735)::text`;
