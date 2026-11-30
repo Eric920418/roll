@@ -172,3 +172,18 @@ test('Durable research admission, paid checkpoints, unknown costs and qualificat
  });
  }finally{await db.user.deleteMany({where:{id:{in:users}}});await db.prospectingResearchSpend.deleteMany({where:{orderId:{in:orders}}});await db.$disconnect();}
 });
+
+test('Different employer profiles remain distinct and size must match the live field and linked company', async () => {
+  const url = 'https://www.yourator.co/companies/buyer0';
+  const other = 'https://www.yourator.co/companies/buyer1';
+  assert.equal(mod.researchPool([], [url, other], []).length, 2);
+  const c = company();
+  c.checks[2].source = { url, quote: '20 人' };
+  const profile = (website: string) => '<p class="basic-info__icon--scale">20 人</p><a href="' + website + '"><i class="fa-solid fa-globe"></i></a>';
+  const evidence = [...pages(), { company: c.name, website: c.website, url, text: '20 人' }];
+  for (const domain of [site(0), site(1)]) {
+    const result = await mod.groundResearch({ companies: [c] }, 'TW', criteria, evidence,
+      async u => u === url ? { url, html: profile(domain) } : read(u));
+    assert.equal(result.companies.length, domain === site(0) ? 1 : 0);
+  }
+});
