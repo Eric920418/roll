@@ -34,6 +34,12 @@ test('Research employee ranges must be proven and wholly within the requested ra
   c.employeeRange={min:20,max:20};c.checks[2].source!.quote='We have 20+ employees.';
   const plus=async(url:string)=>({url,html:html(0).replace('20 employees','20+ employees')});
   assert.equal((await mod.groundResearch({companies:[c]},'TW',criteria,pages(),plus)).companies[0]?.research?.classification,'needs_confirmation');
+  c.employeeRange={min:100,max:100};c.checks[2].source!.quote='We have 100+ employees.';
+  const large=async(url:string)=>({url,html:html(0).replace('20 employees','100+ employees')});
+  assert.equal((await mod.groundResearch({companies:[c]},'TW',criteria,pages(),large)).companies.length,0);
+  c.employeeRange={min:20,max:20};c.checks[2].source!.quote='We have 20 years of experience and 100 employees.';
+  const years=async(url:string)=>({url,html:html(0).replace('We have 20 employees.','We have 20 years of experience and 100 employees.')});
+  assert.equal((await mod.groundResearch({companies:[c]},'TW',criteria,pages(),years)).companies.length,0);
   const noContact=async(url:string)=>({url,html:html(0).replace(/<form>[\s\S]*?<\/form>/,'')});
   assert.equal((await mod.groundResearch({companies:[company()]},'TW',criteria,pages(),noContact)).companies.length,0);
 });
