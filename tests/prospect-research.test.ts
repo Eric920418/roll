@@ -216,3 +216,19 @@ test('Official evidence pages cover contact, identity and legal notices within t
   const html = links.map(href => '<a href="' + href + '">link</a>').join("");
   assert.deepEqual(Array.from(mod.researchDetailLinks(root, html, root)), [root+"contact",root+"about",root+"privacy"]);
 });
+
+test('An official declared trading name can match exactly one language of a bilingual brand', async () => {
+  const c = { ...company(), name: '測試雲 SkyTools (測試股份有限公司)' };
+  const branded = (brand: string) => async (url: string) => ({ url, html: '<meta property="og:site_name" content="' + brand + '">' + html(0) });
+  assert.equal((await mod.groundResearch({ companies: [c] }, 'TW', criteria, pages(), branded('SkyTools'))).companies.length, 1);
+  assert.equal((await mod.groundResearch({ companies: [c] }, 'TW', criteria, pages(), branded('Sky'))).companies.length, 0);
+});
+
+test('A public business email is verified on the official page that actually published it', async () => {
+  const c = { ...company(), email: 'sales@buyer-mail.example' };
+  const evidence = pages().map(p => p.url.endsWith('/about') ? { ...p, text: p.text + ' ' + c.email } : p);
+  const verify = async (url: string) => ({ url, html: html(0) + (url.endsWith('/about') ? '<p>' + c.email + '</p>' : '') });
+  const result = await mod.groundResearch({ companies: [c] }, 'TW', criteria, evidence, verify);
+  assert.equal(result.companies[0]?.contact.source, site(0)+'/about');
+  assert.equal(result.companies[0]?.contact.value, c.email);
+});

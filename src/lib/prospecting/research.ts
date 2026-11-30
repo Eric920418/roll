@@ -23,6 +23,16 @@ const normal = (v: string) => storageText(v).normalize("NFKC").toLowerCase().rep
 const host = (v: string) => new URL(v).hostname.toLowerCase().replace(/^www\./, "");
 const official = (url: string, website: string) => publicWebsite(url) && (host(url) === host(website) || host(url).endsWith("." + host(website)));
 export const researchDirectoryDomains = ["tracxn.com", "aeroleads.com", "linkedin.com", "crunchbase.com", "zoominfo.com", "apollo.io", "clutch.co", "g2.com", "capterra.com", "goodfirms.co", "kompass.com", "ensun.io", "104.com.tw", "findit.org.tw", "findit.sme.gov.tw", "facebook.com", "instagram.com", "wikipedia.org", "yourator.co", "cake.me", "wellfound.com", "medium.com", "vocus.cc", "bnext.com.tw", "moneydj.com", "sunrisemedium.com", "startuptaiwan.org", "digitimes.com.tw", "cio.com.tw"];
+// Companies sometimes show only one of their two trading names on the homepage.
+function declaredBrandMatches(name: string, html: string) {
+  const tag = html.match(/<meta\b[^>]*\bproperty=["']og:site_name["'][^>]*>/i)?.[0];
+  const declared = tag?.match(/\bcontent=["']([^"']{1,120})["']/i)?.[1];
+  if (!declared || /^(?:home|homepage|taiwan|company|software|official website|首頁|官方網站)$/i.test(declared.trim())) return false;
+  const key = prospectKey(declared);
+  if (key.length < 3) return false;
+  return (name.match(/[A-Za-z0-9][A-Za-z0-9&.-]*(?: [A-Za-z0-9][A-Za-z0-9&.-]*)*|[\p{Script=Han}]+/gu) || [])
+    .some(alias => prospectKey(alias) === key);
+}
 export function researchBusinessSite(url: string) {
   return publicWebsite(url) && !researchDirectoryDomains.some(d => host(url) === d || host(url).endsWith("." + d));
 }
@@ -126,7 +136,7 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
           return reject("foreign_headquarters");
         }
       }
-      if (!aliases.some(identity => brand.includes(identity))) return reject("unproven_company_identity");
+      if (!aliases.some(identity => brand.includes(identity)) && !declaredBrandMatches(c.name, home?.html || "")) return reject("unproven_company_identity");
       if (country === "TW" ? !taiwanEvidence(countryQuote) : !normal(countryQuote).includes(normal(countryLabel(country, "en")))) return reject("wrong_country");
       const streetAddress = (/\bno\.?\s*\d+/i.test(countryQuote) || /^\d+[a-z]?[, .]/i.test(countryQuote)) && /\b(?:rd|road|st|street|ln|lane|blvd|ave|avenue|dist|district)\b/i.test(countryQuote);
       if (!streetAddress && !/office|headquarter|based|address|located|operat|公司|地址|總部|辦公|據點|所在地|市.{0,50}(?:路|街|號)/i.test(countryQuote)) return reject("unproven_location");
@@ -157,10 +167,13 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
       const domain = host(c.website), digest = createHash("sha256").update(domain).digest("hex");
       const id = `${digest.slice(0,8)}-${digest.slice(8,12)}-4${digest.slice(13,16)}-a${digest.slice(17,20)}-${digest.slice(20,32)}`;
       const now = new Date().toISOString();
+      const email = c.email?.toLowerCase();
+      const publishedOn = email ? pages.find(p => p.website === c.website && official(p.url, c.website) && p.text.toLowerCase().includes(email)) : undefined;
+      const emailSource = publishedOn?.url || (c.contactUrl && official(c.contactUrl, c.website) ? c.contactUrl : c.website);
       const result = await verifyCompany({ company_id: id, name: c.name, domain, website_url: c.website, country_code: country, match_quality: qualified ? "strong" : "possible", researched_at: now,
         match_note: qualified ? "公開條件符合；採購需求仍需實際對話確認 / Public criteria match; buying intent requires a real conversation" : "有條件待確認；不是完全合格名單 / Some criteria remain unconfirmed",
         fit_evidence: refs.map(r => ({ criterion: r.quote, source_url: r.url, observed_at: observed.get(r.url) || now })),
-        contacts: { people: [], emails: c.email ? [{ value: c.email, status: "published", source_url: c.contactUrl && official(c.contactUrl, c.website) ? c.contactUrl : c.website }] : [], contact_pages: c.contactUrl && official(c.contactUrl, c.website) && known.has(c.contactUrl) ? [{ url: c.contactUrl, access: "public", kind: "contact_page", status: "published", observed_at: now }] : [] },
+        contacts: { people: [], emails: c.email ? [{ value: c.email, status: "published", source_url: emailSource }] : [], contact_pages: c.contactUrl && official(c.contactUrl, c.website) && known.has(c.contactUrl) ? [{ url: c.contactUrl, access: "public", kind: "contact_page", status: "published", observed_at: now }] : [] },
       }, country, cachedRead);
       if (!result.company) return reject(result.rejection || "no_verified_contact");
       return { company: { ...result.company, research: { classification: qualified ? "qualified" as const : "needs_confirmation" as const, checks, opening: c.opening, question: c.question, draft: c.draft } } };
