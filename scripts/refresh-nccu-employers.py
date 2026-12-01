@@ -67,7 +67,7 @@ def observe(url):
     score += 3 * bool(re.search(r"自有產品|自有品牌|自主研發|自行研發|自主開發|每月|月費", description))
     score -= 5 * bool(re.search(r"代理商|經銷商|行銷代理|公關顧問", description))
     score += 2 * bool(re.search(r'新創|startup|創立於|成立於', description, re.I))
-    return score, {"name": plain(name[1]), "url": url, "website": "https://" + site.hostname, "quote": size}
+    return score, {"name": plain(name[1]), "url": url, "website": "https://" + site.hostname, "quote": size, "softwareProduct": bool(PRODUCT.search(description))}
 
 
 def refresh():

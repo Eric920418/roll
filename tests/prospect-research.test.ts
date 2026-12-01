@@ -309,3 +309,11 @@ test('Official contact embeds require a matching, published inquiry form with a 
   form.isPublished=false;
   assert.equal(await publishedHubSpotInquiry(html,load),false);
 });
+
+test('Industry and exclusion selections control which employer categories can occupy discovery slots', () => {
+  assert.equal(mod.employerCategoryExcluded('某管理顧問股份有限公司','SaaS startups','consultancies'),true);
+  assert.equal(mod.employerCategoryExcluded('某管理顧問股份有限公司','IT consultancies',''),false);
+  assert.equal(mod.employerCategoryExcluded('某基金會','台灣新創',''),true);
+  assert.equal(mod.employerCategoryExcluded('某基金會','教育基金會',''),false);
+  assert.equal(mod.researchBusinessSite('https://bit.ly/abc'),false);
+});

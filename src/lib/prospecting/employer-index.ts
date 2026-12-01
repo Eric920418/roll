@@ -12,6 +12,7 @@ export const employerIndex = z.object({
   entries: z.array(z.object({
     name: z.string().min(1).max(200),
     url: z.url().max(500).refine(url => campusProfile(url) || taiwanJobsProfile(url) || /^https:\/\/www\.yourator\.co\/companies\/[\w%.-]+$/.test(url)),
+    softwareProduct: z.boolean().optional(),
     website: z.url().max(500).refine(publicWebsite),
     quote: z.string().regex(/^\d[\d,]*\s*(?:[-–~至]\s*\d[\d,]*)?\s*(?:人|employees?|people)?$/i),
   }).strict()).min(1).max(300),

@@ -70,7 +70,13 @@ def discover(xml, employers):
 def observe(item):
     employer_id, (name, discovery_score) = item
     url = PROFILE + employer_id
-    html = read(url)
+    try:
+        html = read(url)
+    except subprocess.CalledProcessError as error:
+        if error.returncode not in (7, 28, 35, 52, 56):
+            raise
+        print(f"Skipped unavailable employer {employer_id} after retry (curl {error.returncode})", flush=True)
+        return None
     fields = {text(k): v for k, v in re.findall(r"<dt\b[^>]*>(.*?)</dt>\s*<dd\b[^>]*>(.*?)</dd>", html, re.S | re.I)}
     size = text(fields.get("員工數", ""))
     website = re.search(r'href="(https?://[^"]+)"', fields.get("公司網址", ""), re.I)
@@ -88,7 +94,7 @@ def observe(item):
     if not software_sector and not PRODUCT.search(description):
         return None
     rank = (bool(PRODUCT.search(description)), software_sector, score(description), discovery_score)
-    return rank, {"name": name, "url": url, "website": origin, "quote": size}
+    return rank, {"name": name, "url": url, "website": origin, "quote": size, "softwareProduct": bool(PRODUCT.search(description))}
 
 
 def refresh():
