@@ -232,3 +232,27 @@ test('A public business email is verified on the official page that actually pub
   assert.equal(result.companies[0]?.contact.source, site(0)+'/about');
   assert.equal(result.companies[0]?.contact.value, c.email);
 });
+
+test('TaiwanJobs headcounts bind to the exact employer profile, linked domain, field and observation time', async () => {
+  const url = 'https://job.taiwanjobs.gov.tw/Internet/jobwanted/company_desc2.aspx?EMPLOYER_ID=123';
+  const checkedAt = new Date().toISOString();
+  const row = { name: name(0), website: site(0), url, quote: '20 人' };
+  const { currentEmployerIndex, taiwanJobsKey } = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
+  const data = { checkedAt, entries: [row] };
+  assert.ok(currentEmployerIndex(data));
+  assert.equal(currentEmployerIndex({ ...data, entries: [row, { ...row, url: 'https://www.yourator.co/companies/x' }] }), null);
+  assert.equal(currentEmployerIndex({ ...data, entries: [{ ...row, url: url + '&redirect=x' }] }), null);
+  assert.equal(mod.researchBusinessSite(url), false);
+  assert.equal(mod.researchPool([], [url, url + '4'], []).length, 2);
+  const source = runtime({ '@/lib/prisma': { prisma: { setting: { findUnique: async ({where}: {where:{key:string}}) => {
+    assert.equal(where.key, taiwanJobsKey);
+    return { value: data };
+  } } } } })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+  const c = company();
+  c.checks[2].source = { url, quote: row.quote };
+  const evidence = [...pages(), { company: c.name, website: c.website, url, text: row.quote }];
+  const result = await source.groundResearch({companies:[c]}, 'TW', criteria, evidence, read);
+  assert.equal(result.companies[0]?.research?.classification, 'qualified');
+  c.checks[2].source.quote = '21 人';
+  assert.equal((await source.groundResearch({companies:[c]}, 'TW', criteria, evidence, read)).rejections.unverified_employee_profile, 1);
+});
