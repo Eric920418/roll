@@ -293,3 +293,19 @@ test('SaaS evidence in the middle of a long product page survives both input lim
   assert.ok(limited.includes(quote));
   assert.ok(limited.length <= 1200);
 });
+
+test('Official contact embeds require a matching, published inquiry form with a visible message field', async () => {
+  const { publishedHubSpotInquiry } = runtime()<typeof import('../src/lib/prospecting/contact')>('src/lib/prospecting/contact.ts');
+  const id = '01234567-abcd-abcd-abcd-0123456789ab';
+  const html = `<script>hbspt.forms.create({region:'na2',portalId:'123',formId:'${id}'})</script>`;
+  const form = {portalId:123,guid:id,isPublished:true,formFieldGroups:[{fields:[{name:'email',hidden:false},{name:'message',hidden:false}]}]};
+  const load: typeof fetch = async url => {
+    assert.equal(url,`https://forms-na2.hsforms.com/embed/v3/form/123/${id}/json`);
+    return Response.json({form});
+  };
+  assert.equal(await publishedHubSpotInquiry(html,load),true);
+  form.formFieldGroups[0].fields[1].hidden=true;
+  assert.equal(await publishedHubSpotInquiry(html,load),false);
+  form.isPublished=false;
+  assert.equal(await publishedHubSpotInquiry(html,load),false);
+});

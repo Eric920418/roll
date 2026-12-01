@@ -48,6 +48,28 @@ function protectedEmail(html: string) {
   }
   return false;
 }
+// Some official contact pages render the actual form in the browser. Only
+// count a published provider definition with a visible reply and message field.
+export async function publishedHubSpotInquiry(html: string, load: typeof fetch = fetch) {
+  const scripts = html.replace(/<!--[\s\S]*?-->/g, "").matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi);
+  for (const [, script] of scripts) {
+    if (!/hbspt\.forms\.create\s*\(/.test(script)) continue;
+    const portal = script.match(/\bportalId\s*:\s*["']?(\d{1,14})["']?\s*[,}]/)?.[1];
+    const id = script.match(/\bformId\s*:\s*["']([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})["']/i)?.[1];
+    const region = script.match(/\bregion\s*:\s*["'](na1|na2|eu1|ap1)["']/)?.[1] || "na1";
+    if (!portal || !id) continue;
+    const origin = region === "na1" ? "forms.hsforms.com" : "forms-" + region + ".hsforms.com";
+    try {
+      const response = await load(`https://${origin}/embed/v3/form/${portal}/${id}/json`, { redirect:"error", signal:AbortSignal.timeout(4500) });
+      if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) return false;
+      const {form} = await response.json();
+      if (String(form?.portalId) !== portal || form?.guid !== id || form.isPublished !== true || !Array.isArray(form.formFieldGroups)) return false;
+      const fields = form.formFieldGroups.flatMap((g: {fields?: {name: string; hidden?: boolean}[]}) => g.fields || []).filter((f: {hidden?: boolean}) => !f.hidden);
+      return fields.some((f: {name: string}) => f.name === "email") && fields.some((f: {name: string}) => /^(message|inquiry|enquiry|your_message)$/.test(f.name));
+    } catch { return false; }
+  }
+  return false;
+}
 export async function verifyCompany(raw: unknown, country: string, read = readPublicPage): Promise<{ company?: PublicProspect; rejection?: string }> {
   const parsed = providerCompanySchema.safeParse(raw);
   if (!parsed.success) return { rejection: "invalid_fields" };
@@ -75,17 +97,18 @@ export async function verifyCompany(raw: unknown, country: string, read = readPu
   const businessForm = (html: string) => (text(html).match(/<form\b[^>]*>[\s\S]*?<\/form>/gi) || []).some(form =>
     /<textarea\b|name\s*=\s*["'](?:message|subject|enquiry|inquiry)["']/i.test(form) ||
     /type\s*=\s*["']email["']/i.test(form) && /name\s*=\s*["'][^"']*(?:company|公司|企業)/i.test(form) && /type\s*=\s*["']submit["']|<button\b/i.test(form) && /contact|enquir|inquir|諮詢|洽詢|聯絡|聯繫|想瞭解的服務/i.test(form));
-  const qualifies = (page: { url: string; html: string }) => !specialistContactSource(page.url) && (contactPath(page.url) || contactPages.has(page.url)) && (
+  const qualifies = async (page: { url: string; html: string }) => !specialistContactSource(page.url) && (contactPath(page.url) || contactPages.has(page.url)) && (
     protectedEmail(text(page.html)) ||
     [...text(page.html).matchAll(/href\s*=\s*["']mailto:([^"'?\s]+)/gi)].some(m => z.email().safeParse(m[1]).success && !specialistInbox(m[1])) ||
-    businessForm(page.html)
+    businessForm(page.html) || /hbspt\.forms\.create/.test(page.html) && await publishedHubSpotInquiry(page.html)
   );
   if (!contact) {
-    let page = [...pages.values()].find(qualifies);
+    let page;
+    for (const candidate of pages.values()) if (await qualifies(candidate)) { page = candidate; break; }
     if (!page) {
       const homepage = pages.get(c.website_url);
       const links = homepage ? [...homepage.html.matchAll(/href\s*=\s*["']([^"']{1,2000})["']/gi)].flatMap(m => { try { const u = new URL(m[1], homepage.url).href; return official(u, c.website_url) && contactPath(u) ? [u] : []; } catch { return []; } }) : [];
-      if (links[0] && !pages.has(links[0])) { const fetched = await read(links[0], c.website_url); if (fetched && qualifies(fetched)) page = fetched; }
+      if (links[0] && !pages.has(links[0])) { const fetched = await read(links[0], c.website_url); if (fetched && await qualifies(fetched)) page = fetched; }
     }
     if (page) contact = { kind: "page", value: page.url, source: page.url, name: null, role: null };
   }

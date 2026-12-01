@@ -22,7 +22,7 @@ def read(url):
     for attempt in range(2):
         response = subprocess.run(["curl", "--silent", "--show-error", "--max-time", "45",
                                    "--write-out", "\n%{http_code}\t%{redirect_url}", url], capture_output=True)
-        if response.returncode != 28 or attempt:
+        if response.returncode not in (7, 28, 35, 52, 56) or attempt:
             response.check_returncode()
             break
     body, status = response.stdout.rsplit(b"\n", 1)
