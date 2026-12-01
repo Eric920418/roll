@@ -265,3 +265,31 @@ test('Privacy-only mailboxes cannot qualify as business contacts, even when the 
   const verify = async (url:string) => ({url, html:html(0).split('<form>')[0] + (url === policy ? c.email : '')});
   assert.equal((await mod.groundResearch({companies:[c]}, 'TW', criteria, evidence, verify)).companies.length, 0);
 });
+
+test('NCCU employer-reported intervals are bound to the directory, domain and exact published field', async () => {
+  const url = 'https://cd.nccu.edu.tw/company/view/100';
+  const c = company();
+  const row = {url, name:c.name, website:c.website, quote:'10-20'};
+  const data = { checkedAt:new Date().toISOString(), entries:[row] };
+  const {currentEmployerIndex, employeeBounds} = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
+  assert.ok(currentEmployerIndex(data));
+  assert.equal(employeeBounds('110,'), null);
+  assert.equal(employeeBounds('50-10'), null);
+  assert.equal(mod.researchBusinessSite(url), false);
+  const source = runtime({'@/lib/prisma': { prisma: { setting: {findUnique: async () => ({value:data})} } }})<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+  const evidence = [...pages(), {company:c.name, website:c.website, url, text:row.quote}];
+  c.checks[2].source = {url, quote:row.quote};
+  c.employeeRange = null;
+  const verify = () => source.groundResearch({companies:[c]}, 'TW', {...criteria, employeeMin:10}, evidence, read);
+  assert.equal((await verify()).companies[0]?.research?.classification,'qualified');
+  row.website = site(1);
+  assert.equal((await verify()).rejections.unverified_employee_profile,1);
+});
+
+test('SaaS evidence in the middle of a long product page survives both input limits', () => {
+  const quote = 'Our subscription software is available to businesses in Taiwan.';
+  const full = 'x'.repeat(15000) + quote + 'y'.repeat(15000);
+  const limited = mod.researchExcerpt(mod.researchExcerpt(full,9000),1200);
+  assert.ok(limited.includes(quote));
+  assert.ok(limited.length <= 1200);
+});

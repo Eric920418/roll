@@ -17,3 +17,13 @@ jobs:
       - run: python3 scripts/refresh-taiwanjobs.py
         env:
           PROSPECT_EMPLOYER_INDEX_TOKEN: ${{ secrets.PROSPECT_EMPLOYER_INDEX_TOKEN }}
+  campus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/refresh-nccu-employers.py
+        env:
+          PROSPECT_EMPLOYER_INDEX_TOKEN: ${{ secrets.PROSPECT_EMPLOYER_INDEX_TOKEN }}

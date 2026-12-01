@@ -1,7 +1,7 @@
 import { timingSafeEqual, createHash } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { browserMutationGuard } from "@/lib/security/http";
-import { currentEmployerIndex, indexKey, taiwanJobsKey, taiwanJobsProfile } from "@/lib/prospecting/employer-index";
+import { currentEmployerIndex, employerSourceKey } from "@/lib/prospecting/employer-index";
 
 export async function PUT(request: Request) {
   const blocked = browserMutationGuard(request);
@@ -17,7 +17,7 @@ export async function PUT(request: Request) {
   try { raw = JSON.parse(body); } catch { return Response.json({ error: "Invalid JSON" }, { status: 400 }); }
   const value = currentEmployerIndex(raw);
   if (!value) return Response.json({ error: "Invalid or expired source observations" }, { status: 422 });
-  const key = taiwanJobsProfile(value.entries[0].url) ? taiwanJobsKey : indexKey;
+  const key = employerSourceKey(value.entries[0].url);
   const updated = await prisma.$executeRaw`
     INSERT INTO "Setting" ("key", "value", "updatedAt") VALUES (${key}, ${JSON.stringify(value)}::jsonb, NOW())
     ON CONFLICT ("key") DO UPDATE SET "value" = EXCLUDED."value", "updatedAt" = NOW()
