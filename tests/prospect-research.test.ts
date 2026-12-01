@@ -250,9 +250,18 @@ test('TaiwanJobs headcounts bind to the exact employer profile, linked domain, f
   } } } } })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
   const c = company();
   c.checks[2].source = { url, quote: row.quote };
+  c.employeeRange = null; // Provider can omit the redundant range even when it cites the exact official count.
   const evidence = [...pages(), { company: c.name, website: c.website, url, text: row.quote }];
   const result = await source.groundResearch({companies:[c]}, 'TW', criteria, evidence, read);
   assert.equal(result.companies[0]?.research?.classification, 'qualified');
   c.checks[2].source.quote = '21 人';
   assert.equal((await source.groundResearch({companies:[c]}, 'TW', criteria, evidence, read)).rejections.unverified_employee_profile, 1);
+});
+
+test('Privacy-only mailboxes cannot qualify as business contacts, even when the model supplies them', async () => {
+  const c = { ...company(), email: 'contact@buyer0.example.com', contactUrl: null };
+  const policy = site(0) + '/privacy-policy/';
+  const evidence = [...pages(), {company:c.name, website:c.website, url:policy, text:c.email}];
+  const verify = async (url:string) => ({url, html:html(0).split('<form>')[0] + (url === policy ? c.email : '')});
+  assert.equal((await mod.groundResearch({companies:[c]}, 'TW', criteria, evidence, verify)).companies.length, 0);
 });

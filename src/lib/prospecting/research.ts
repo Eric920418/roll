@@ -6,7 +6,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { ProspectingOrder } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { countryLabel } from "@/lib/member-options";
-import { prospectKey, prospectShortlistSchema, publicWebsite, taiwanEvidence } from "@/lib/validation/prospect-schema";
+import { prospectKey, prospectShortlistSchema, publicWebsite, specialistContactSource, taiwanEvidence } from "@/lib/validation/prospect-schema";
 import { currentEmployerIndex, indexKey, taiwanJobsKey, taiwanJobsProfile } from "./employer-index";
 import { readPublicPage, verifyCompany } from "./contact";
 import { researchCriteriaSchema, requiredChecks, researchCheckSchema, extractionSchema, extractedCompanySchema, researchProvider, type ExtractedCompany, type ResearchCriteria } from "./research-contract";
@@ -149,7 +149,10 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
       if (checks.length !== keys.length || new Set(checks.map(k => k.key)).size !== keys.length || keys.some(k => !checks.some(v => v.key === k))) return reject("incomplete_criteria");
       const employees = checks.find(k => k.key === "employees");
       if (employees) {
-        const range = c.employeeRange, quote = normal(employees.source?.quote || "");
+        const quote = normal(employees.source?.quote || "");
+        const observedCount = employees.source && observed.has(employees.source.url) && /^(\d[\d,]*)\s*人$/.exec(quote);
+        const count = observedCount ? Number(observedCount[1].replaceAll(",", "")) : null;
+        const range = c.employeeRange ?? (count === null ? null : { min: count, max: count });
         // Bind the number to an employee noun, rather than any number/date in a
         // sentence mentioning a team. A proven lower bound above the maximum is
         // a contradiction, even if the model labelled "100+" as unknown.
@@ -174,7 +177,7 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
       const id = `${digest.slice(0,8)}-${digest.slice(8,12)}-4${digest.slice(13,16)}-a${digest.slice(17,20)}-${digest.slice(20,32)}`;
       const now = new Date().toISOString();
       const email = c.email?.toLowerCase();
-      const publishedOn = email ? pages.find(p => p.website === c.website && official(p.url, c.website) && p.text.toLowerCase().includes(email)) : undefined;
+      const publishedOn = email ? pages.find(p => p.website === c.website && official(p.url, c.website) && !specialistContactSource(p.url) && p.text.toLowerCase().includes(email)) : undefined;
       const emailSource = publishedOn?.url || (c.contactUrl && official(c.contactUrl, c.website) ? c.contactUrl : c.website);
       const result = await verifyCompany({ company_id: id, name: c.name, domain, website_url: c.website, country_code: country, match_quality: qualified ? "strong" : "possible", researched_at: now,
         match_note: qualified ? "公開條件符合；採購需求仍需實際對話確認 / Public criteria match; buying intent requires a real conversation" : "有條件待確認；不是完全合格名單 / Some criteria remain unconfirmed",

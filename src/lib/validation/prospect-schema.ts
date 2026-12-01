@@ -10,6 +10,8 @@ export function publicWebsite(value: string) {
     return u.protocol === "https:" && !u.username && !u.password && !u.port && !/^(?:localhost|.*\.localhost|.*\.local|.*\.internal|\[.*\]|[\d.]+)$/.test(u.hostname.replace(/\.$/, "")) && u.hostname.includes(".");
   } catch { return false; }
 }
+export const specialistContactSource = (url: string) => /(?:^|[/#_.-])(?:privacy|legal|careers?|jobs?|recruitment|terms)(?:$|[/#_.-])/i.test(new URL(url).pathname);
+export const specialistInbox = (email: string) => /^(?:no.?reply|privacy|dpo|abuse|security|jobs|careers|legal)@/i.test(email);
 const url = z.string().max(2000).refine(publicWebsite, "Public HTTPS website required");
 const citation = z.object({ url, quote: z.string().trim().min(1).max(1000) }).strict();
 const contactSchema = z.object({ kind: z.enum(["page", "email"]), value: z.string().trim().min(1).max(2000), source: citation }).strict().refine(c => c.kind === "page" ? publicWebsite(c.value) : c.value.length <= 254 && z.email().safeParse(c.value).success, "Valid public contact page or email required");
@@ -63,7 +65,7 @@ export function groundedProspects(raw: unknown, sources: { url: string; quote: s
     const government = (ref: { url: string; quote: string }) => new URL(ref.url).hostname.endsWith(".gov.tw") && named(ref.quote);
     const contact = c.contact;
     if (!contact || !ownDomain(contact.source.url)) return reject("contact_not_official");
-    if (/(?:^|[/#_-])(?:privacy|legal|careers?|jobs?|recruitment|terms)(?:$|[/#_-])/i.test(new URL(contact.source.url).pathname)) return reject("specialist_contact");
+    if (specialistContactSource(contact.source.url)) return reject("specialist_contact");
     const contactValue = contact.value.toLowerCase();
     if (contact.kind === "page") {
       if (!publicWebsite(contact.value) || contact.value !== contact.source.url) return reject("contact_url_mismatch");
@@ -75,7 +77,7 @@ export function groundedProspects(raw: unknown, sources: { url: string; quote: s
       const emails = contact.source.quote.match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) || [];
       const emailHost = contactValue.split("@")[1] || "";
       if (!(emailHost === host || emailHost.endsWith(`.${host}`) || host.endsWith(`.${emailHost}`))) return reject("email_domain_mismatch");
-      if (!z.email().safeParse(contact.value).success || !emails.some(e => e.toLowerCase() === contactValue) || /^(?:no.?reply|privacy|dpo|abuse|security|jobs|careers|legal)@/i.test(contact.value)) return reject("email_not_published");
+      if (!z.email().safeParse(contact.value).success || !emails.some(e => e.toLowerCase() === contactValue) || specialistInbox(contact.value)) return reject("email_not_published");
     }
     if (![c.taiwan, c.fit, contact.source].every(ref => sources.some(s => s.url === ref.url && normalize(s.quote).includes(normalize(ref.quote))))) return reject("quote_not_found");
     if (!ownDomain(c.taiwan.url) && !government(c.taiwan)) return reject("taiwan_not_official");

@@ -2,7 +2,7 @@ import "server-only";
 import { get } from "node:https";
 import { lookup } from "node:dns";
 import { z } from "zod";
-import { publicWebsite } from "@/lib/validation/prospect-schema";
+import { publicWebsite, specialistContactSource, specialistInbox } from "@/lib/validation/prospect-schema";
 import { publicProspectAddress } from "@/lib/validation/prospect-contact";
 import { providerCompanySchema, type PublicProspect } from "./schema";
 const host = (url: string) => new URL(url).hostname.replace(/^www\./, "");
@@ -61,11 +61,11 @@ export async function verifyCompany(raw: unknown, country: string, read = readPu
   const routes = [
     ...c.contacts.people.filter(p => p.email && p.email_status === "published" && p.email_source_url).map(p => ({ email: p.email!, url: p.email_source_url!, name: p.role_status === "published" ? p.name : null, role: p.role_status === "published" ? p.role || null : null })),
     ...c.contacts.emails.filter(e => e.status === "published").map(e => ({ email: e.value, url: e.source_url, name: null, role: null })),
-  ].filter(r => official(r.url, c.website_url));
-  const contactPages = new Set(c.contacts.contact_pages.filter(p => p.access === "public" && official(p.url, c.website_url)).map(p => p.url));
+  ].filter(r => official(r.url, c.website_url) && !specialistContactSource(r.url) && !specialistInbox(r.email));
+  const contactPages = new Set(c.contacts.contact_pages.filter(p => p.access === "public" && official(p.url, c.website_url) && !specialistContactSource(p.url)).map(p => p.url));
   const urls = [...new Set([...routes.map(r => r.url), ...contactPages, ...c.fit_evidence.filter(e => official(e.source_url, c.website_url) && contactPath(e.source_url)).map(e => e.source_url), c.website_url])].slice(0, 2);
   const pages = new Map<string, { url: string; html: string }>();
-  for (const url of urls) { const page = url === fit.source_url ? fitPage : await read(url, c.website_url); if (page) pages.set(url, page); }
+  for (const url of urls) { const page = url === fit.source_url ? fitPage : await read(url, c.website_url); if (page && !specialistContactSource(page.url)) pages.set(url, page); }
   let contact: PublicProspect["contact"] | undefined;
   for (const route of routes) {
     const page = pages.get(route.url); if (!page) continue;
@@ -75,9 +75,9 @@ export async function verifyCompany(raw: unknown, country: string, read = readPu
   const businessForm = (html: string) => (text(html).match(/<form\b[^>]*>[\s\S]*?<\/form>/gi) || []).some(form =>
     /<textarea\b|name\s*=\s*["'](?:message|subject|enquiry|inquiry)["']/i.test(form) ||
     /type\s*=\s*["']email["']/i.test(form) && /name\s*=\s*["'][^"']*(?:company|公司|企業)/i.test(form) && /type\s*=\s*["']submit["']|<button\b/i.test(form) && /contact|enquir|inquir|諮詢|洽詢|聯絡|聯繫|想瞭解的服務/i.test(form));
-  const qualifies = (page: { url: string; html: string }) => (contactPath(page.url) || contactPages.has(page.url)) && (
+  const qualifies = (page: { url: string; html: string }) => !specialistContactSource(page.url) && (contactPath(page.url) || contactPages.has(page.url)) && (
     protectedEmail(text(page.html)) ||
-    /href\s*=\s*["']mailto:[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(text(page.html)) ||
+    [...text(page.html).matchAll(/href\s*=\s*["']mailto:([^"'?\s]+)/gi)].some(m => z.email().safeParse(m[1]).success && !specialistInbox(m[1])) ||
     businessForm(page.html)
   );
   if (!contact) {
@@ -91,7 +91,7 @@ export async function verifyCompany(raw: unknown, country: string, read = readPu
   }
   if (!contact) for (const page of pages.values()) {
     const published = text(page.html).match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) || [];
-    const email = published.find(value => z.email().max(254).safeParse(value).success && !/^(?:no.?reply|privacy|dpo|abuse|security|jobs|careers|legal)@/i.test(value) && (value.toLowerCase().split("@")[1] === host(c.website_url)));
+    const email = published.find(value => z.email().max(254).safeParse(value).success && !specialistInbox(value) && (value.toLowerCase().split("@")[1] === host(c.website_url)));
     if (email) { contact = { kind: "email", value: email, source: page.url, name: null, role: null }; break; }
   }
   if (!contact) return { rejection: "no_verified_contact" };
