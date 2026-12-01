@@ -19,8 +19,12 @@ TRADE = re.compile(r"B2B|企業客戶|企業用戶|企業服務|商家|商戶|�
 
 def read(url):
     # Only call fixed agency hosts. A denial fails the refresh, leaving the old TTL intact.
-    response = subprocess.run(["curl", "--silent", "--show-error", "--max-time", "25",
-                               "--write-out", "\n%{http_code}\t%{redirect_url}", url], check=True, capture_output=True)
+    for attempt in range(2):
+        response = subprocess.run(["curl", "--silent", "--show-error", "--max-time", "45",
+                                   "--write-out", "\n%{http_code}\t%{redirect_url}", url], capture_output=True)
+        if response.returncode != 28 or attempt:
+            response.check_returncode()
+            break
     body, status = response.stdout.rsplit(b"\n", 1)
     code, target = status.split(b"\t", 1)
     if code in (b"301", b"302"):
@@ -53,7 +57,7 @@ def discover(xml, employers):
         link = urlsplit(fields.get("URL_QUERY", ""))
         employer_id = parse_qs(link.query).get("EMPLOYER_ID", [""])[0]
         detail = fields.get("JOB_DETAIL", "") + " " + fields.get("OCCU_DESC", "")
-        relevance = score(detail)
+        relevance = score(detail) + 4 * (fields.get("CJOB1_COUNT") == "08")
         if link.hostname != "job.taiwanjobs.gov.tw" or not re.fullmatch(r"[0-9]+", employer_id):
             continue
         if not (fields.get("CJOB1_COUNT") == "08" or relevance >= 2):
@@ -78,7 +82,12 @@ def observe(item):
     # Keep the linked host, use TLS on all downstream requests.
     origin = "https://" + parsed.hostname.lower()
     description = " ".join(text(m) for m in re.findall(r'<article\b(?=[^>]*id="(?:CPH1_plIntro|plBusi)")[^>]*>(.*?)</article>', html, re.I | re.S))
-    rank = (score(description), discovery_score)
+    sector = text(fields.get("行業別", ""))
+    software_sector = bool(re.search(r"程式設計|軟體|資訊服務|資料處理|電腦諮詢|資訊供應", sector))
+    # Use hiring and sector signals only for discovery. Software users can also mention ERP in a job ad.
+    if not software_sector and not PRODUCT.search(description):
+        return None
+    rank = (bool(PRODUCT.search(description)), software_sector, score(description), discovery_score)
     return rank, {"name": name, "url": url, "website": origin, "quote": size}
 
 
@@ -89,7 +98,7 @@ def refresh():
     employers = {}
     for query in queries:
         discover(read(FEED + "?" + urlencode(dict(query, count=1000))), employers)
-    ranked = sorted(employers.items(), key=lambda item: (-item[1][1], item[0]))[:160]
+    ranked = sorted(employers.items(), key=lambda item: (-item[1][1], item[0]))[:220]
     observations = []
     with ThreadPoolExecutor(max_workers=2) as workers:
         for i in range(0, len(ranked), 2):

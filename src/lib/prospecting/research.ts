@@ -270,7 +270,7 @@ export async function researchTick(order: ProspectingOrder, token: string) {
       const included = snapshot?.entries.filter(e => {
         const bounds = e.quote.replaceAll(",", "").match(/\d+/g)!.map(Number);
         const domain = host(e.website);
-        return !previous.has(domain) && !definition.exclude_domains.some(d => domain === d || domain.endsWith("." + d)) &&
+        return researchBusinessSite(e.website) && !previous.has(domain) && !definition.exclude_domains.some(d => domain === d || domain.endsWith("." + d)) &&
           bounds[0] >= (criteria.employeeMin ?? 0) && bounds.at(-1)! <= (criteria.employeeMax ?? Infinity);
       }) || [];
       const profiles = included.slice(0, 15);
