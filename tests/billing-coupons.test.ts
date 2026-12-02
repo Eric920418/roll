@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
+import { pdfRuntime } from "./helpers/pdf-runtime";
 import ts from "typescript";
 import { PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
@@ -86,6 +87,22 @@ test("Coupon checkout transactions preserve receipts, idempotency, eligibility a
   const input = (u: { id: string; email: string }) => ({ userId: u.id, email: u.email, requestId: randomUUID(), code: "NOVA60", plan: "pro" as const, interval: "month" as const, returnUrl: "https://rollon.com.tw/dashboard/billing/return", cancelUrl: "https://rollon.com.tw/dashboard/billing?cancelled=1" });
   const clean = async (id: string) => { await db.user.delete({ where: { id } }); };
   try {
+    await t.test("NOVA first-month discounts stop for new purchases while frozen NOVA80 attempts replay unchanged", async () => {
+      const existing = await user(), fresh = await user();
+      const old = { ...input(existing), code: "NOVA80", plan: "business" as const, couponRevision: 1 };
+      const normalized = { code: old.code, plan: old.plan, interval: old.interval, returnUrl: old.returnUrl, cancelUrl: old.cancelUrl, couponRevision: 1 };
+      const request = { planId: "PROMO-BUSINESS-MONTHLY", email: existing.email, requestId: randomUUID(), returnUrl: old.returnUrl, cancelUrl: old.cancelUrl };
+      const row = await db.billingCouponCheckout.create({ data: { userId: existing.id, requestId: old.requestId, payloadHash: createHash("sha256").update(JSON.stringify(normalized)).digest("hex"), campaign: coupon.NOVEMBER_COUPON.campaign, code: "NOVA80", plan: "business", billingInterval: "month", regularAmountMinor: 14900, firstAmountMinor: 2980, paypalPlanId: request.planId, request } });
+      mode = "custom80";
+      try {
+        const before = posts, first = await service.checkoutWithCoupon(old), replay = await service.checkoutWithCoupon(old);
+        assert.deepEqual(first, replay); assert.equal(posts, before + 1);
+        const preserved = await db.billingCouponCheckout.findUniqueOrThrow({ where: { id: row.id } });
+        assert.equal(preserved.firstAmountMinor, 2980); assert.equal(preserved.regularAmountMinor, 14900);
+        await assert.rejects(service.checkoutWithCoupon({ ...input(fresh), code: "NOVA80", plan: "business", couponRevision: 1 }), /SPARK|原價/);
+        assert.equal(posts, before + 1); assert.equal(await db.billingCouponCheckout.count({ where: { userId: fresh.id } }), 0);
+      } finally { mode = "normal"; await clean(existing.id); await clean(fresh.id); }
+    });
     await t.test("Admin codes merge concurrent additions; disable blocks new checkout but retains old receipts and shared eligibility", async () => {
       const codes = load<typeof import("../src/lib/billing/coupon-codes")>("src/lib/billing/coupon-codes.ts");
       assert.equal(await db.setting.findUnique({ where: { key: codes.couponCodesKey } }), null);
@@ -209,13 +226,14 @@ test("Coupon checkout transactions preserve receipts, idempotency, eligibility a
 test("Coupon APIs require sign-in/admin, same-origin writes, and reject client-supplied prices", async () => {
   let member = false, admin = false, prepared = 0, savedCodes = 0;
   const codesModule = loader({ "@/lib/prisma": { prisma: {} } }, env)<typeof import("../src/lib/billing/coupon-codes")>("src/lib/billing/coupon-codes.ts");
+  let memberCodes: import("../src/lib/billing/coupons").CouponCodes = coupon.DEFAULT_COUPON_CODES;
   const load = loader({
     "next/server": { NextResponse: { json: (body: unknown, init?: ResponseInit) => Response.json(body, init) } },
     "@/lib/auth/account": { getCurrentAccount: async () => member ? { id: "member", email: "member@example.invalid" } : null },
     "@/lib/auth/guard": { requireAdmin: async () => admin ? { email: "admin@example.invalid" } : null },
     "@/lib/rate-limit": { MINUTE_MS: 60000, checkRateLimit: async () => ({ ok: true }) },
     "@/lib/billing/commerce": { activeBillingCatalog: async () => ({ version: 1, catalog: plans.PLAN_CONFIG }) },
-    "@/lib/billing/coupon-codes": { couponCodeInput: codesModule.couponCodeInput, readCouponCodes: async () => coupon.DEFAULT_COUPON_CODES, saveCouponCode: async () => { savedCodes++; } },
+    "@/lib/billing/coupon-codes": { couponCodeInput: codesModule.couponCodeInput, readCouponCodes: async () => memberCodes, saveCouponCode: async () => { savedCodes++; } },
     "@/lib/billing/coupon-checkout": { assertCouponEligibility: async () => {} },
     "@/lib/billing/coupon-setup": { couponSetupStatus: async () => ({ enabled: false }), prepareCouponPlan: async () => { prepared++; return { id: "P-TEST" }; } },
   }, env);
@@ -226,6 +244,10 @@ test("Coupon APIs require sign-in/admin, same-origin writes, and reject client-s
   assert.equal((await quote.POST(req({ code: "NOVA60", interval: "month" }, "https://evil.example") as never)).status, 403);
   assert.equal((await quote.POST(req({ code: "NOVA60", interval: "year", firstAmountMinor: 1 }) as never)).status, 400);
   const valid = await quote.POST(req({ code: "nova60", interval: "year" }) as never); assert.equal(valid.status, 200); assert.equal((await valid.json()).data.quotes[0].firstAmountMinor, 18720);
+  memberCodes = { NOVA80: { enabled: true, percentOff: 80, startsAt: "2026-11-01T00:00:00.000Z", endsAt: "2099-01-01T00:00:00.000Z", revision: 1, plans: { "sandbox:pro:month": "P-PRO" } } };
+  const sparkOnly = await quote.POST(req({ code: "nova80", interval: "month" }) as never); assert.equal(sparkOnly.status, 200);
+  const offered = (await sparkOnly.json()).data.quotes; assert.equal(offered.length, 1); assert.equal(offered[0].plan, "pro"); assert.equal(offered[0].firstAmountMinor, 980);
+  memberCodes = coupon.DEFAULT_COUPON_CODES;
   assert.equal((await setup.GET()).status, 401); assert.equal((await setup.POST(req({ plan: "pro", interval: "month" }) as never)).status, 401);
   assert.equal((await setup.PATCH(req({ code: "TEST60", enabled: true }) as never)).status, 401);
   admin = true;
@@ -284,11 +306,10 @@ test("Admin plan preparation preserves parallel plan IDs and does not enable che
     await assert.rejects(codes.saveCouponCode({code:"NOVA80",enabled:true}),/核對/);
     await assert.rejects(setup.prepareCouponPlan("pro","year","NOVA80"),/month|月繳/);
     await setup.prepareCouponPlan("pro","month","NOVA80");
-    await assert.rejects(codes.saveCouponCode({code:"NOVA80",enabled:true}),/核對/);
-    await setup.prepareCouponPlan("business","month","NOVA80");
+    await assert.rejects(setup.prepareCouponPlan("business","month","NOVA80"),/SPARK|原價/);
     await codes.saveCouponCode({code:"NOVA80",enabled:true});
     const publicRule = (await codes.readCouponCodes()).NOVA80;
-    assert.equal(typeof publicRule === "object" && Object.keys(publicRule.plans).length, 2);
+    assert.equal(typeof publicRule === "object" && Object.keys(publicRule.plans).length, 1);
     assert.equal(await db.subscription.count({ where: { paypalPlanId: { in: [...remote.keys()] } } }), 0);
   } finally { await db.setting.deleteMany({ where: { key: {in:[key,"billing.nova60.codes",...[...remote.keys()].map(id=>"novaCommerce.plan."+id)]} } }); await db.$disconnect(); }
 });
@@ -329,7 +350,7 @@ test("Custom 80% discounts use exact first-period cents and independent dates", 
 
 test("The public first-month offer is 20% once, with full monthly renewals and no annual discount", () => {
   const rule = { enabled: true, percentOff: 80, startsAt: "2026-11-01T00:00:00.000Z", endsAt: "2099-01-01T00:00:00.000Z", revision: 1, plans: {} };
-  for (const [plan, first, regular] of [["pro",980,4900],["business",2980,14900]] as const) {
+  for (const [plan, first, regular] of [["pro",980,4900]] as const) {
     const quote = coupon.couponQuote("NOVA80", plan, "month", new Date(instant), { NOVA80: rule });
     assert.equal(quote.firstAmountMinor, first); assert.equal(quote.regularAmountMinor, regular);
     const body = coupon.couponPlanBody("PRODUCT", quote);
@@ -339,6 +360,7 @@ test("The public first-month offer is 20% once, with full monthly renewals and n
     assert.equal(Number(body.billing_cycles[1].pricing_scheme.fixed_price.value)*100,regular);
     assert.throws(()=>coupon.couponQuote("NOVA80",plan,"year",new Date(instant),{NOVA80:rule}),/month|月繳/);
   }
+  assert.throws(()=>coupon.couponQuote("NOVA80","business","month",new Date(instant),{NOVA80:rule}),/SPARK|原價/);
   assert.throws(()=>coupon.couponQuote("NOVA80","pro","month",new Date(instant),{NOVA80:true}),/configured|完成/);
   assert.throws(()=>coupon.couponQuote("NOVA80","pro","month",new Date(instant),{NOVA80:{...rule,percentOff:60}}),/configured|完成/);
 });
@@ -354,7 +376,7 @@ test("The public first-month offer is 20% once, with full monthly renewals and n
   await assert.rejects(offers.publicFirstMonthOffer(plans.PLAN_CONFIG),/verification|核對/);
   rule.plans={"sandbox:pro:month":"P-PRO","sandbox:business:month":"P-BUSINESS"};
   const offer=await offers.publicFirstMonthOffer(plans.PLAN_CONFIG);
-  assert.equal(offer?.code,"NOVA80"); assert.equal(JSON.stringify(offer?.quotes.map(q=>q.firstAmountMinor)),"[980,2980]");
+  assert.equal(offer?.code,"NOVA80"); assert.equal(JSON.stringify(offer?.quotes.map(q=>q.firstAmountMinor)),"[980]");
   const changed=structuredClone(plans.PLAN_CONFIG); changed.pro.variants!.month.amountMinor=5000;
   await assert.rejects(offers.publicFirstMonthOffer(changed),/match|不符/);
 });
@@ -367,4 +389,41 @@ test("Coupon setup renders deterministic Taipei dates and enables a mapped month
   assert(!html.includes("上午")&&!html.includes("四個付款方案"));
   const button = html.match(/<button[^>]*aria-label="啟用 NOVA80"[^>]*>/)?.[0];
   assert(button); assert(!/\sdisabled(?:=|\s|>)/.test(button));
+});
+
+
+test("NOVA pricing stays regular in both languages and intervals while SPARK retains its first month", () => {
+  for (const locale of ["en", "zh-tw"]) for (const interval of ["month", "year"]) {
+    const load = loader({ react: { ...native("react"), useState: () => [interval, () => {}] }, "next-intl": { useLocale: () => locale }, "@/lib/analytics": { track() {} }, "./landing.module.css": { __esModule: true, default: new Proxy({}, { get: (_, key) => String(key) }) } }, env);
+    const Pricing = load<typeof import("../src/components/sections/product/Pricing")>("src/components/sections/product/Pricing.tsx").default;
+    const rule = { enabled: true, percentOff: 80, startsAt: "2026-11-01T00:00:00.000Z", endsAt: "2099-01-01T00:00:00.000Z", revision: 1, plans: {} };
+    const offer = { code: "NOVA80", quotes: [coupon.couponQuote("NOVA80", "pro", "month", new Date(instant), { NOVA80: rule })] };
+    const html = native("react-dom/server").renderToStaticMarkup(native("react").createElement(Pricing, { prices: plans.PLAN_CONFIG, tokenPricing: { monthlyGrant: 150, inviteFee: 5, searchFee: 20 }, firstMonthOffer: offer }));
+    const nova = /<article[^>]*data-pricing-card="business"[^>]*>([\s\S]*?)<\/article>/.exec(html)![1], spark = /<article[^>]*data-pricing-card="pro"[^>]*>([\s\S]*?)<\/article>/.exec(html)![1];
+    assert(nova.includes(interval === "month" ? "USD 149" : "USD 139")); assert(!/<del|80% OFF|2 折|29\.8/.test(nova));
+    assert(spark.includes(interval === "month" ? "USD 9.8" : "USD 39"));
+    if (interval === "year") assert(nova.includes("USD 1,668") && spark.includes("USD 468"));
+    assert(!html.includes("SPARK or NOVA") && !html.includes("SPARK 與 NOVA"));
+  }
+});
+
+test("Billing sends NOVA regular checkout without the SPARK coupon and preserves explicit SPARK confirmation", async () => {
+  const React = native("react");
+  function find(node: unknown, id: string): { props: { disabled: boolean; onClick(): Promise<void> } } | undefined {
+    for (const child of React.Children.toArray(node)) if (React.isValidElement(child)) {
+      if (child.props["data-testid"] === id) return child;
+      const nested = find(child.props.children, id); if (nested) return nested;
+    }
+  }
+  const rule = { enabled: true, percentOff: 80, startsAt: "2026-11-01T00:00:00.000Z", endsAt: "2099-01-01T00:00:00.000Z", revision: 1, plans: {} }, quote = coupon.couponQuote("NOVA80", "pro", "month", new Date(instant), { NOVA80: rule });
+  for (const locale of ["en", "zh-tw"] as const) for (const applied of [false, true]) for (const plan of ["pro", "business"] as const) {
+    const calls: Array<Record<string, unknown>> = [], redirects: string[] = []; let index = 0;
+    const load = pdfRuntime({ react: { ...React, useState: (value: unknown) => [index++ === 4 && applied ? { code: "NOVA80", quotes: [quote] } : value, () => {}], useRef: () => ({ current: null }) }, "next-intl": { useTranslations: () => (key: string) => key }, "next/navigation": { useRouter: () => ({ refresh() {} }) }, "next/link": { __esModule: true, default: "a" }, "./rewards/RewardsProvider": { useRewards: () => ({ data: null, refresh() {} }) }, "@/lib/analytics": { analyticsFetch: async (_url: string, init: { body: string }) => { calls.push(JSON.parse(init.body)); return Response.json({ data: { approveUrl: "https://www.sandbox.paypal.com/approve" } }); } } }, { crypto: globalThis.crypto, window: { location: { assign: (url: string) => redirects.push(url) } } });
+    const Panel = load<typeof import("../src/components/dashboard/BillingPanel")>("src/components/dashboard/BillingPanel.tsx").default;
+    const tree = Panel({ locale, prices: { version: 1, catalog: plans.PLAN_CONFIG }, currentPlan: "free", statusLabel: "Free", hasActiveSub: false, initialCouponCode: "NOVA80" }), button = find(tree, "subscribe-" + plan)!;
+    assert.equal(button.props.disabled, plan === "pro" && !applied);
+    if (button.props.disabled) continue;
+    await button.props.onClick(); assert.equal(calls.length, 1); assert.equal(calls[0].plan, plan); assert.equal(redirects.length, 1);
+    assert.equal(calls[0].couponCode, plan === "pro" ? "NOVA80" : undefined); assert.equal(calls[0].couponRevision, plan === "pro" ? 1 : undefined); assert.equal(calls[0].pricingVersion, 1);
+  }
 });

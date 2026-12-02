@@ -17,7 +17,7 @@ import {
 import type { Locale } from "@/i18n/routing";
 import type { AiUsageSummary } from "@/lib/ai/allowance";
 import { useRewards } from "./rewards/RewardsProvider";
-import type { CouponQuote } from "@/lib/billing/coupons";
+import { couponPlans, FIRST_MONTH_COUPON, type CouponQuote } from "@/lib/billing/coupons";
 import { memberFetch } from "@/lib/member-fetch";
 
 // 自助付費方案（free 不需購買；enterprise 走 contact sales）
@@ -95,12 +95,14 @@ export default function BillingPanel({
     return code && BILLING_ERROR_CODES.includes(code) ? tErr(code) : fallback;
   }
 
-  async function subscribe(plan: string) {
+  async function subscribe(plan: typeof PAID_PLANS[number]) {
     if (busy) return;
-    if (couponText.trim() && !coupon) { setError(zh ? "請先套用或移除折扣碼，不會直接按原價付款。" : "Apply or remove the discount code before checkout."); return; }
+    const applies = couponPlans(couponText).includes(plan);
+    const discount = applies ? coupon?.quotes.find(quote => quote.plan === plan && quote.interval === interval) : undefined;
+    if (applies && couponText.trim() && !coupon) { setError(zh ? "請先套用或移除折扣碼，不會直接按原價付款。" : "Apply or remove the discount code before checkout."); return; }
     setError("");
     const busyKey = `${plan}:${interval}`;
-    const key = `${busyKey}:${coupon?.code || ""}`;
+    const key = `${busyKey}:${discount ? coupon?.code : ""}`;
     if (checkoutAttempt.current?.key !== key) checkoutAttempt.current = { key, id: crypto.randomUUID() };
     setBusy(busyKey);
     try {
@@ -113,7 +115,7 @@ export default function BillingPanel({
           locale,
           pricingVersion: prices.version,
           requestId: checkoutAttempt.current.id,
-          ...(coupon ? { couponCode: coupon.code, couponRevision: coupon.quotes[0]?.revision } : {}),
+          ...(discount && coupon ? { couponCode: coupon.code, couponRevision: discount.revision } : {}),
         }),
       });
       const text = await res.text();
@@ -288,6 +290,7 @@ export default function BillingPanel({
         {!hasActiveSub && <form className="mt-4 rounded-2xl border border-dark/15 bg-white p-4" onSubmit={event => { event.preventDefault(); void applyCoupon(); }}>
           <label htmlFor="billing-coupon-code" className="block text-sm font-semibold">{zh ? "折扣碼" : "Discount code"}</label>
           <div className="mt-2 flex flex-wrap gap-2"><input id="billing-coupon-code" value={couponText} maxLength={32} autoComplete="off" spellCheck={false} disabled={busy !== null} onChange={event => { setCouponText(event.target.value); setCoupon(null); checkoutAttempt.current = null; }} className="min-h-11 min-w-0 flex-1 rounded-xl border border-dark/20 px-3 py-2 text-sm uppercase focus-visible:outline-2" /><button type="submit" disabled={busy !== null || !couponText.trim()} className="min-h-11 rounded-xl bg-black px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{busy === "coupon" ? (zh ? "驗證中…" : "Checking…") : (zh ? "套用" : "Apply")}</button>{couponText && <button type="button" disabled={busy !== null} className="min-h-11 rounded-xl border px-4 py-2 text-sm" onClick={() => { setCouponText(""); setCoupon(null); setError(""); checkoutAttempt.current = null; }}>{zh ? "移除" : "Remove"}</button>}</div>
+          {couponText.trim().toUpperCase() === FIRST_MONTH_COUPON && <p className="mt-3 text-sm">{zh ? "首月優惠僅適用 SPARK，NOVA 採原價。" : "The first-month offer applies only to SPARK. NOVA uses regular pricing."}</p>}
           {coupon && <p role="status" className="mt-3 text-sm font-semibold">{coupon.code} · {coupon.quotes[0]?.percentOff}% OFF · {zh ? "僅首期，之後原價自動續訂；每帳號限一次。" : "First billing period only, then automatic renewal at the regular price; once per account."} {coupon.code === initialCouponCode ? (zh ? "僅限月繳訂閱首月。" : "Monthly subscriptions, first month only.") : <>{zh ? "有效期限（不含）：" : "Valid until (exclusive): "}{new Date(coupon.quotes[0].endsAt).toLocaleString(zh ? "zh-TW" : "en-US", { timeZone: "Asia/Taipei" })} {zh ? "（台北時間）" : "(Taipei)"}</>}</p>}
         </form>}
         <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -300,7 +303,7 @@ export default function BillingPanel({
             const isCurrent =
               hasActiveSub && plan === currentPlan && interval === currentInterval;
             const variant = billingVariantFor(plan, interval, prices.catalog);
-            const discount = coupon?.quotes.find(quote => quote.plan === plan && quote.interval === interval);
+            const discount = couponPlans(couponText).includes(plan) ? coupon?.quotes.find(quote => quote.plan === plan && quote.interval === interval) : undefined;
             if (!variant) return null;
             return (
               <div
@@ -342,7 +345,7 @@ export default function BillingPanel({
                   type="button"
                   data-testid={`subscribe-${plan}`}
                   onClick={() => subscribe(plan)}
-                  disabled={busy !== null || isCurrent || Boolean(couponText.trim() && !coupon)}
+                  disabled={busy !== null || isCurrent || Boolean(couponText.trim() && !coupon && couponPlans(couponText).includes(plan))}
                   className={`mt-5 rounded-xl px-4 py-3 text-sm font-semibold transition-colors disabled:opacity-60 font-[family-name:var(--font-heading)] ${
                     isCurrent
                       ? "border border-dark/15 text-dark/50"

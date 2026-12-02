@@ -26,7 +26,7 @@ export default function Pricing({ prices, tokenPricing, firstMonthOffer = null }
   ] as const;
   return <section id="pricing" className={s.pricingSection} aria-labelledby="pricing-heading">
     <h2 id="pricing-heading">{w("選擇你現在的階段。", "Choose the stage you're in.")}</h2>
-    {firstMonthOffer && <p className={s.promotion}>{w("SPARK 與 NOVA 月繳訂閱首月 2 折，之後恢復原價。", "80% off your first month of SPARK or NOVA. Regular monthly pricing applies thereafter.")}</p>}
+    {firstMonthOffer && <p className={s.promotion}>{w("SPARK 月繳訂閱首月 2 折，之後恢復原價。", "80% off your first month of SPARK. Regular monthly pricing applies thereafter.")}</p>}
     <div className={s.billingToggle} role="group" aria-label={w("付款週期", "Billing interval")}>
       {(["month", "year"] as const).map(value => <button key={value} type="button" aria-pressed={interval === value}
         onClick={() => setInterval(value)}>{value === "month" ? w("月繳", "Monthly") : w("年繳", "Yearly")}</button>)}

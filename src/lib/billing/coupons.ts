@@ -5,6 +5,7 @@ export const NOVEMBER_COUPON = { code: "NOVA60", campaign: "november-2026", perc
 export const DEFAULT_COUPON_CODES: Record<string, boolean> = { NOVA60: true, MEETTAIPEI60: true };
 // The public offer is a first month, never a discounted first year.
 export const FIRST_MONTH_COUPON = "NOVA80";
+export const couponPlans = (code: string): Array<"pro" | "business"> => code.trim().toUpperCase() === FIRST_MONTH_COUPON ? ["pro"] : ["pro", "business"];
 export const couponIntervals = (code: string): BillingInterval[] => code === FIRST_MONTH_COUPON ? ["month"] : ["month", "year"];
 export const couponRuleSchema = z.object({ enabled: z.boolean(), percentOff: z.number().int().min(1).max(99), startsAt: z.iso.datetime(), endsAt: z.iso.datetime(), revision: z.number().int().nonnegative().default(0), plans: z.record(z.string(), z.string()).default({}) }).strict().refine(v => v.startsAt < v.endsAt, "結束時間必須晚於開始時間");
 export type CouponRule = z.infer<typeof couponRuleSchema>;
@@ -19,6 +20,7 @@ export function couponTerms(plan: PlanKey, interval: BillingInterval) {
 }
 export function couponQuote(code: string, plan: PlanKey, interval: BillingInterval, now = new Date(), codes: CouponCodes = DEFAULT_COUPON_CODES) {
   const normalized = code.trim().toUpperCase();
+  if (normalized === FIRST_MONTH_COUPON && plan !== "pro") throw new CouponError("首月優惠僅適用 SPARK，NOVA 採原價 / The first-month offer applies only to SPARK; NOVA uses regular pricing", "coupon_plan");
   if (!couponIntervals(normalized).includes(interval)) throw new CouponError("首月優惠僅適用月繳，年繳維持原價 / The first-month offer applies to monthly subscriptions only", "coupon_interval");
   if (!Object.hasOwn(codes, normalized) || !(codes[normalized] === true || typeof codes[normalized] === "object" && codes[normalized].enabled)) throw new CouponError("折扣碼無效 / Invalid discount code", "coupon_invalid");
   if (process.env.BILLING_NOVA60_ENABLED !== "true") throw new CouponError("折扣活動尚未開放 / Discount promotion is not available", "coupon_disabled", 503);
