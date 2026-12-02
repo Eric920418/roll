@@ -7,7 +7,7 @@ import type { ProspectingOrder } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { countryLabel } from "@/lib/member-options";
 import { prospectKey, prospectShortlistSchema, publicWebsite, specialistContactSource, taiwanEvidence } from "@/lib/validation/prospect-schema";
-import { currentEmployerIndex, campusKey, campusProfile, employeeBounds, employerSourceKey, indexKey, taiwanJobsKey, taiwanJobsProfile } from "./employer-index";
+import { currentEmployerIndex, campusKey, campusProfile, employeeBounds, employerSourceKey, fintechSpaceKey, fintechSpaceProfile, indexKey, taiwanEmployerKeys, taiwanJobsKey, taiwanJobsProfile } from "./employer-index";
 import { contactPath, readPublicPage, verifyCompany } from "./contact";
 import { researchCriteriaSchema, requiredChecks, researchCheckSchema, extractionSchema, extractedCompanySchema, researchProvider, researchQualified, type ExtractedCompany, type ResearchCriteria } from "./research-contract";
 import { paidResearchCall, saveResearchCheckpoint, researchCheckpoint } from "./research-budget";
@@ -37,7 +37,7 @@ function conflictingEmployerDomains(entries: { website: string; quote: string }[
   }
   return conflicts;
 }
-export const researchDirectoryDomains = ["tracxn.com", "aeroleads.com", "linkedin.com", "crunchbase.com", "zoominfo.com", "apollo.io", "clutch.co", "g2.com", "capterra.com", "goodfirms.co", "kompass.com", "ensun.io", "104.com.tw", "findit.org.tw", "findit.sme.gov.tw", "facebook.com", "instagram.com", "wikipedia.org", "yourator.co", "taiwanjobs.gov.tw", "cake.me", "wellfound.com", "medium.com", "vocus.cc", "bnext.com.tw", "moneydj.com", "sunrisemedium.com", "startuptaiwan.org", "digitimes.com.tw", "cio.com.tw", "cd.nccu.edu.tw", "investing.com", "dnb.com", "play.google.com", "stockanalysis.com", "tdcc.com.tw", "bouncewatch.com", "saastock.com", "ipros.com", "icloud.careernet.org.tw", "blog.nextrek.co", "bit.ly", "reurl.cc", "goo.gl", "linktr.ee"];
+export const researchDirectoryDomains = ["tracxn.com", "aeroleads.com", "linkedin.com", "crunchbase.com", "zoominfo.com", "apollo.io", "clutch.co", "g2.com", "capterra.com", "goodfirms.co", "kompass.com", "ensun.io", "104.com.tw", "findit.org.tw", "findit.sme.gov.tw", "facebook.com", "instagram.com", "wikipedia.org", "yourator.co", "taiwanjobs.gov.tw", "cake.me", "wellfound.com", "medium.com", "vocus.cc", "bnext.com.tw", "moneydj.com", "sunrisemedium.com", "startuptaiwan.org", "digitimes.com.tw", "cio.com.tw", "cd.nccu.edu.tw", "fintechspace.com.tw", "investing.com", "dnb.com", "play.google.com", "stockanalysis.com", "tdcc.com.tw", "bouncewatch.com", "saastock.com", "ipros.com", "icloud.careernet.org.tw", "blog.nextrek.co", "bit.ly", "reurl.cc", "goo.gl", "linktr.ee"];
 // Companies sometimes show only one of their two trading names on the homepage.
 function declaredBrandMatches(name: string, html: string) {
   const tag = html.match(/<meta\b[^>]*\bproperty=["']og:site_name["'][^>]*>/i)?.[0];
@@ -58,7 +58,7 @@ export function employerCategoryExcluded(name: string, industry: string, exclusi
     (startup && /^(?:社團法人|財團法人)|基金會$|協會$/.test(name));
 }
 function employerProfile(url: string) {
-  return campusProfile(url) || taiwanJobsProfile(url) || publicWebsite(url) && host(url) === "yourator.co" && /^\/companies\/[^/]+\/?$/.test(new URL(url).pathname);
+  return campusProfile(url) || taiwanJobsProfile(url) || fintechSpaceProfile(url) || publicWebsite(url) && host(url) === "yourator.co" && /^\/companies\/[^/]+\/?$/.test(new URL(url).pathname);
 }
 
 function taiwanEmployerProfile(url: string) {
@@ -85,7 +85,7 @@ export function employerSize(url: string, html: string) {
     if (website && researchBusinessSite(website) && employeeBounds(quote) && (campus || /人$/.test(quote))) return { website: new URL(website).origin, quote };
     return null;
   }
-  if (!employerProfile(url)) return null;
+  if (!employerProfile(url) || employerSourceKey(url) !== indexKey) return null;
   const field = html.match(/<p\b[^>]*class=["'][^"']*\bbasic-info__icon--scale\b[^"']*["'][^>]*>([\s\S]*?)<\/p>/i);
   const quote = field && plainResearchText(field[1].replace(/<svg\b[\s\S]*?<\/svg>/gi, ""));
   if (!quote || !/^\d[\d,]*\s*(?:[-–~至]\s*\d[\d,]*)?\s*(?:人|employees?|people)$/i.test(quote)) return null;
@@ -156,8 +156,7 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
   const keys = new Set(pages.filter(p => employerProfile(p.url) && (read === readPublicPage || employerSourceKey(p.url) !== indexKey))
     .map(p => employerSourceKey(p.url)));
   if (country === "TW" && (criteria.employeeMin !== null || criteria.employeeMax !== null)) {
-    keys.add(campusKey);
-    keys.add(taiwanJobsKey);
+    for (const key of taiwanEmployerKeys) keys.add(key);
   }
   const snapshots = new Map(await Promise.all([...keys].map(async key => {
     const setting = await prisma.setting.findUnique({ where: { key } });
@@ -186,7 +185,7 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
           const sourceKey = employerSourceKey(ref.url);
           const indexed = snapshots.get(sourceKey);
           const snapshot = indexed?.entries.find(e => e.url === ref.url && host(e.website) === host(c.website));
-          const readLive = sourceKey === indexKey ? isEmployee && read !== readPublicPage : !snapshot || isLocation;
+          const readLive = sourceKey === indexKey ? isEmployee && read !== readPublicPage : sourceKey !== fintechSpaceKey && (!snapshot || isLocation);
           const page = readLive ? await cachedRead(ref.url, new URL(ref.url).origin) : null;
           const field = page ? employerSize(page.url, page.html) : snapshot;
           if (!field || host(field.website) !== host(c.website)) return reject("unverified_employee_profile");
@@ -197,7 +196,8 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
           if (normal(field.quote) !== normal(ref.quote)) return reject("unverified_employee_profile");
           const checkedAt = !page && indexed ? indexed.checkedAt : new Date().toISOString();
           observed.set(ref.url, checkedAt);
-          const publisher = sourceKey === campusKey ? "政大職涯平台" : sourceKey === taiwanJobsKey ? "台灣就業通／勞動部勞動力發展署" : "";
+          const publisher = sourceKey === campusKey ? "政大職涯平台" : sourceKey === taiwanJobsKey ? "台灣就業通／勞動部勞動力發展署"
+            : sourceKey === fintechSpaceKey ? `金融科技創新園區，資料頁更新 ${snapshot?.sourceUpdatedAt}` : "";
           if (publisher) checks.find(k => k.key === "employees")!.reason += ` (${publisher}，查核 ${checkedAt.slice(0, 10)} UTC)`;
           if (page) {
             const bounds = employeeBounds(field.quote);
@@ -374,7 +374,7 @@ async function collectPages(candidates: Shortlist[], urls: string[], excluded: s
       const extra = researchDetailLinks(source.url, source.html, website, discovered, checkMoreSources ? sourcesPerCandidate : 3);
       const [extraPages, employerPage] = await Promise.all([
         Promise.all(extra.map(url => readPublicPage(url, website))),
-        employer && checkMoreSources ? readPublicPage(employer.url, new URL(employer.url).origin) : null,
+        employer && checkMoreSources && taiwanEmployerProfile(employer.url) ? readPublicPage(employer.url, new URL(employer.url).origin) : null,
       ]);
       const published = employerPage ? employerSize(employerPage.url, employerPage.html) : null;
       if (employerPage && published && host(published.website) === host(website)) {
@@ -430,7 +430,7 @@ export async function researchTick(order: ProspectingOrder, token: string) {
   if (phase.startsWith("search")) {
     let extraProfiles: EmployerObservation[] = [];
     if (sizeFilteredSaas) {
-      const snapshots = await Promise.all([campusKey, taiwanJobsKey].map(async key =>
+      const snapshots = await Promise.all(taiwanEmployerKeys.map(async key =>
         currentEmployerIndex((await prisma.setting.findUnique({ where: { key } }))?.value)));
       const entries = snapshots.flatMap(snapshot => snapshot?.entries || []);
       const previous = new Set(excluded);
@@ -443,7 +443,8 @@ export async function researchTick(order: ProspectingOrder, token: string) {
           !foreignBranch && !employerCategoryExcluded(e.name, criteria.industry, criteria.exclusions) &&
           researchBusinessSite(e.website) && !sizeConflicts.has(domain) && !previous.has(domain) && !excluded.some(d => domain.endsWith("." + d));
       });
-      const ranked = included.sort((a, b) => Number(b.softwareProduct === true) - Number(a.softwareProduct === true));
+      const ranked = included.sort((a, b) => Number(b.softwareProduct === true) - Number(a.softwareProduct === true) ||
+        Number(!!b.sourceUpdatedAt) - Number(!!a.sourceUpdatedAt));
       const seen = new Set<string>();
       const profiles = ranked.filter(e => {
         const domain = host(e.website);

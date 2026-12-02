@@ -361,7 +361,7 @@ test('Different employer profiles remain distinct and size must match the live f
 });
 
 test('Employer size observations expire after 72 hours and reject future dates or unrelated profile URLs', () => {
-  const { currentEmployerIndex } = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
+  const { currentEmployerIndex, employerSourceKey, fintechSpaceKey } = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
   const checkedAt = '2026-11-30T12:00:00.000Z';
   const row = { name: name(0), url: 'https://www.yourator.co/companies/buyer0', website: site(0), quote: '20 人' };
   const data = { checkedAt, entries: [row] };
@@ -369,6 +369,12 @@ test('Employer size observations expire after 72 hours and reject future dates o
   assert.equal(currentEmployerIndex(data, Date.parse(checkedAt) + 73 * 3600000), null);
   assert.equal(currentEmployerIndex(data, Date.parse(checkedAt) - 1), null);
   assert.equal(currentEmployerIndex({ ...data, entries: [{ ...row, url: site(0) }] }, Date.parse(checkedAt)), null);
+  const profile = { ...row, url: 'https://www.fintechspace.com.tw/zh-hant/fintech_team/buyer0/', sourceUpdatedAt: '2026-09-22' };
+  const outdated = { ...profile, url: profile.url.replace('buyer0', 'buyer1'), website: site(1), sourceUpdatedAt: '2024-10-15' };
+  assert.equal(employerSourceKey(profile.url), fintechSpaceKey);
+  assert.deepEqual(currentEmployerIndex({ checkedAt, entries: [profile, outdated] }, Date.parse(checkedAt))?.entries, [profile]);
+  const undated = { ...profile, sourceUpdatedAt: undefined };
+  assert.equal(currentEmployerIndex({ checkedAt, entries: [undated] }, Date.parse(checkedAt)), null);
 });
 
 test('An overseas parent with a Taipei branch cannot qualify as a Taiwan-based startup', async () => {
@@ -409,7 +415,7 @@ test('TaiwanJobs headcounts bind to the exact employer profile, linked domain, f
   const url = 'https://job.taiwanjobs.gov.tw/Internet/jobwanted/company_desc2.aspx?EMPLOYER_ID=123';
   const checkedAt = new Date().toISOString();
   const row = { name: name(0), website: site(0), url, quote: '20 人' };
-  const { currentEmployerIndex, taiwanJobsKey, campusKey } = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
+  const { currentEmployerIndex, taiwanJobsKey, campusKey, fintechSpaceKey } = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
   const data = { checkedAt, entries: [row] };
   assert.ok(currentEmployerIndex(data));
   assert.equal(currentEmployerIndex({ ...data, entries: [row, { ...row, url: 'https://www.yourator.co/companies/x' }] }), null);
@@ -417,7 +423,7 @@ test('TaiwanJobs headcounts bind to the exact employer profile, linked domain, f
   assert.equal(mod.researchBusinessSite(url), false);
   assert.equal(mod.researchPool([], [url, url + '4'], []).length, 2);
   const source = runtime({ '@/lib/prisma': { prisma: { setting: { findUnique: async ({where}: {where:{key:string}}) => {
-    if (where.key === campusKey) return null;
+    if (where.key === campusKey || where.key === fintechSpaceKey) return null;
     assert.equal(where.key, taiwanJobsKey);
     return { value: data };
   } } } } })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');

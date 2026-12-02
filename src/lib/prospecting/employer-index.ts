@@ -6,13 +6,17 @@ export const taiwanJobsKey = "prospecting.taiwanjobs-employer-index.v1";
 export const taiwanJobsProfile = (url: string) => /^https:\/\/job\.taiwanjobs\.gov\.tw\/Internet\/jobwanted\/company_desc2\.aspx\?EMPLOYER_ID=[1-9]\d{0,17}$/.test(url);
 export const campusKey = "prospecting.nccu-employer-index.v1";
 export const campusProfile = (url: string) => /^https:\/\/cd\.nccu\.edu\.tw\/company\/view\/[1-9]\d{0,9}$/.test(url);
-export const employerSourceKey = (url: string) => campusProfile(url) ? campusKey : taiwanJobsProfile(url) ? taiwanJobsKey : indexKey;
+export const fintechSpaceKey = "prospecting.fintechspace-employer-index.v1";
+export const fintechSpaceProfile = (url: string) => /^https:\/\/www\.fintechspace\.com\.tw\/zh-hant\/fintech_team\/[\w%.-]+\/$/.test(url);
+export const taiwanEmployerKeys = [campusKey, taiwanJobsKey, fintechSpaceKey] as const;
+export const employerSourceKey = (url: string) => campusProfile(url) ? campusKey : taiwanJobsProfile(url) ? taiwanJobsKey : fintechSpaceProfile(url) ? fintechSpaceKey : indexKey;
 export const employerIndex = z.object({
   checkedAt: z.iso.datetime(),
   entries: z.array(z.object({
     name: z.string().min(1).max(200),
-    url: z.url().max(500).refine(url => campusProfile(url) || taiwanJobsProfile(url) || /^https:\/\/www\.yourator\.co\/companies\/[\w%.-]+$/.test(url)),
+    url: z.url().max(500).refine(url => campusProfile(url) || taiwanJobsProfile(url) || fintechSpaceProfile(url) || /^https:\/\/www\.yourator\.co\/companies\/[\w%.-]+$/.test(url)),
     softwareProduct: z.boolean().optional(),
+    sourceUpdatedAt: z.iso.date().optional(),
     website: z.url().max(500).refine(publicWebsite),
     quote: z.string().regex(/^\d[\d,]*\s*(?:[-–~至]\s*\d[\d,]*)?\s*(?:人|employees?|people)?$/i),
   }).strict()).min(1).max(300),
@@ -28,7 +32,13 @@ export function currentEmployerIndex(raw: unknown, now = Date.now()) {
     if (!bounds || bounds.max < bounds.min) return null;
   }
   const age = now - Date.parse(parsed.data.checkedAt);
-  return age >= 0 && age <= 72 * 3600000 ? parsed.data : null;
+  if (age < 0 || age > 72 * 3600000) return null;
+  if (key !== fintechSpaceKey) return parsed.data;
+  const entries = parsed.data.entries.filter(row => {
+    const publishedAge = now - Date.parse(`${row.sourceUpdatedAt}T00:00:00+08:00`);
+    return publishedAge >= 0 && publishedAge < 366 * 86400000;
+  });
+  return entries.length ? { ...parsed.data, entries } : null;
 }
 
 export function employeeBounds(field: string) {
