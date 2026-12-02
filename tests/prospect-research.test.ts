@@ -124,29 +124,46 @@ test('A short Taiwan SaaS round checks new web candidates alongside unused emplo
   const employer = (i: number) => ({ name: name(i), website: site(i), url: `https://cd.nccu.edu.tw/company/view/${100 + i}`, quote: '20' });
   const firstEmployer = employer(0);
   const nextEmployer = employer(1);
-  const indexed = { checkedAt: new Date().toISOString(), entries: [firstEmployer, nextEmployer] };
+  const rankedLower = employer(20);
+  const indexed = {
+    checkedAt: new Date().toISOString(),
+    entries: [firstEmployer, nextEmployer, ...Array.from({ length: 9 }, (_, i) => employer(i + 3)), rankedLower],
+  };
   const firstParty = site(2) + '/about';
+  const pricing = site(20).replace('https://', 'https://www.') + '/pricing';
+  const unavailableProduct = site(1) + '/products';
   const alreadyChecked = site(0) + '/about';
+  const assessed = company(20);
+  assessed.countrySource.url = pricing;
+  assessed.checks[0].source!.url = pricing;
+  assessed.checks[1].source!.url = pricing;
+  assessed.checks[2].source = { url: rankedLower.url, quote: rankedLower.quote };
+  assessed.contactUrl = new URL('/contact', pricing).href;
+  const assessment = [{ type: 'tool_use', name: 'assess_buyers', input: { companies: [assessed] } }];
   const discovered = [
-    { type: 'web_search_tool_result', urls: [firstParty, alreadyChecked] },
+    { type: 'web_search_tool_result', urls: [firstParty, pricing, unavailableProduct, alreadyChecked] },
     { type: 'tool_use', name: 'candidate_shortlist', input: { candidates: [
       { name: name(0), urls: [alreadyChecked] },
       { name: name(2), urls: [firstParty] },
+      { name: name(20), urls: [pricing] },
+      { name: name(1), urls: [unavailableProduct] },
     ] } },
   ];
   const checkpoint: ResearchCheckpoint = { phase: 'search2', profiles1: [firstEmployer], pages1: pages() };
   const paidStages: string[] = [];
+  const { verifyCompany } = runtime()<typeof import('../src/lib/prospecting/contact')>('src/lib/prospecting/contact.ts');
   const research = runtime({
-    '@/lib/prisma': { prisma: { setting: {
-      findUnique: async ({ where }: { where: { key: string } }) => where.key.includes('nccu') ? { value: indexed } : null,
-    } } },
-    './contact': { readPublicPage: read },
+    '@/lib/prisma': { prisma: {
+      setting: { findUnique: async ({ where }: { where: { key: string } }) => where.key.includes('nccu') ? { value: indexed } : null },
+      prospectingResearchSpend: { findUniqueOrThrow: async () => ({ costMicros: 0 }) },
+    } },
+    './contact': { verifyCompany, readPublicPage: async (url: string) => url === unavailableProduct ? null : read(url) },
     './research-budget': {
       researchCheckpoint: async () => ({ row: { state: 'running' }, checkpoint }),
       saveResearchCheckpoint: async (_id: string, _lease: string, patch: ResearchCheckpoint) => Object.assign(checkpoint, patch),
       paidResearchCall: async (_id: string, _lease: string, stage: string) => {
         paidStages.push(stage);
-        const saved = { content: stage === 'search2' ? discovered : [], costMicros: 0 };
+        const saved = { content: stage === 'search2' ? discovered : assessment, costMicros: 0 };
         checkpoint.calls = { ...checkpoint.calls, [stage]: saved };
         return saved;
       },
@@ -161,10 +178,18 @@ test('A short Taiwan SaaS round checks new web candidates alongside unused emplo
   await research.researchTick(order, 'test-lease');
   assert.equal(checkpoint.phase, 'check2');
   assert.deepEqual(paidStages, ['search2', 'extract2']);
-  const collected = checkpoint.pages2 as { url: string }[];
+  const collected = checkpoint.pages2 as { url: string; website: string; text: string }[];
   assert(collected.some(p => p.url === nextEmployer.url));
+  assert(collected.some(p => p.url === nextEmployer.website));
   assert(collected.some(p => p.url === firstParty));
+  assert(collected.some(p => p.url === pricing && p.website === rankedLower.website));
+  assert(collected.some(p => p.url === rankedLower.url && p.website === rankedLower.website && p.text.endsWith(rankedLower.quote)));
+  assert.equal(new Set(collected.map(p => p.website)).size, 10);
   assert(!collected.some(p => p.url === alreadyChecked || p.url === firstEmployer.url));
+  const result = await research.researchTick(order, 'test-lease');
+  assert.equal(result?.companies[0]?.research?.classification, 'qualified');
+  assert.equal(result?.companies[0]?.contact.value, assessed.contactUrl);
+  assert.deepEqual(paidStages, ['search2', 'extract2']);
 });
 test('Durable research admission, paid checkpoints, unknown costs and qualification billing', {skip:!process.env.ROLL_REWARDS_TEST_DATABASE_URL},async t=>{
  const connectionString=process.env.ROLL_REWARDS_TEST_DATABASE_URL!;const url=new URL(connectionString);assert(['localhost','127.0.0.1','[::1]'].includes(url.hostname)&&url.pathname.startsWith('/roll_rewards_qa'));

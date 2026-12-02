@@ -75,6 +75,7 @@ export function employerSize(url: string, html: string) {
 }
 export type ResearchPage = { company: string; website: string; url: string; text: string };
 type Shortlist = { name: string; urls: string[] };
+type EmployerObservation = { name: string; url: string; website: string; quote: string };
 export function researchShortlist(raw: unknown): Shortlist[] {
   if (!raw || typeof raw !== "object" || !("candidates" in raw) || !Array.isArray(raw.candidates)) return [];
   return raw.candidates.slice(0, 10).flatMap(c => {
@@ -274,20 +275,24 @@ export function researchDetailLinks(page: string, html: string, website: string)
   if (!links.length && base.pathname !== "/") links.push(website);
   return links.slice(0, 3);
 }
-async function collectPages(candidates: Shortlist[], urls: string[], excluded: string[], knownSizes = new Map<string, {website: string; quote: string}>()) {
+async function collectPages(candidates: Shortlist[], urls: string[], excluded: string[], knownSizes: Map<string, EmployerObservation>) {
   const pages: ResearchPage[] = [], searched = new Set(urls), deadline = Date.now() + 55000;
+  const employerByDomain = new Map([...knownSizes.values()].map(entry => [host(entry.website), entry]));
   for (let offset = 0; offset < Math.min(candidatesPerRound, candidates.length) && Date.now() < deadline - 21000; offset += 4) {
     const batch = await Promise.all(candidates.slice(offset, offset + 4).map(async c => {
       const target = c.urls.find(u => searched.has(u) && publicWebsite(u)); if (!target) return [];
-      let website = new URL(target).origin;
+      const isProfile = employerProfile(target);
+      const employer = isProfile ? knownSizes.get(target) : employerByDomain.get(host(target));
+      if (isProfile && !employer) return [];
+      let website = employer?.website || new URL(target).origin;
       const evidence: ResearchPage[] = [];
-      if (employerProfile(target)) {
-        const field = knownSizes.get(target);
-        if (!field || excluded.some(d => host(field.website) === d || host(field.website).endsWith("." + d))) return [];
-        website = field.website;
-        evidence.push({ company: c.name, website, url: target, text: "Employer-published team size (quote only the field value): " + field.quote });
+      if (employer) {
+        if (excluded.some(d => host(website) === d || host(website).endsWith("." + d))) return [];
+        evidence.push({ company: employer.name, website, url: employer.url, text: "Employer-published team size (quote only the field value): " + employer.quote });
       }
-      let source = await readPublicPage(evidence.length ? website : target, website);
+      const initialUrl = isProfile ? website : target;
+      let source = await readPublicPage(initialUrl, website);
+      if (!source && employer && initialUrl !== website) source = await readPublicPage(website, website);
       if (!source) return [];
       if (!researchBusinessSite(website)) {
         // A directory may discover a name and an explicit official link, never
@@ -336,7 +341,7 @@ export async function researchTick(order: ProspectingOrder, token: string) {
   if ((phase.startsWith("search") || phase.startsWith("collect")) && !researchEnabled(order.userId)) throw new ProspectingError("AI 搜尋已暫停，不追加付費呼叫 / AI research paused; no further paid calls", 503, "research_paused");
   if (phase.startsWith("search")) {
     const useProfiles = order.country === "TW" && (criteria.employeeMin !== null || criteria.employeeMax !== null);
-    let extraProfiles: { name: string; url: string; website: string; quote: string }[] = [];
+    let extraProfiles: EmployerObservation[] = [];
     if ((round === 1 || priorPages.length) && useProfiles && /saas|雲端軟體|軟體即服務/i.test(criteria.industry)) {
       const snapshots = await Promise.all([campusKey, taiwanJobsKey].map(async key =>
         currentEmployerIndex((await prisma.setting.findUnique({ where: { key } }))?.value)));
@@ -358,9 +363,9 @@ export async function researchTick(order: ProspectingOrder, token: string) {
         if (seen.has(domain)) return false;
         seen.add(domain);
         return true;
-      }).slice(0, candidatesPerRound);
+      });
       if (profiles.length && !mixedDiscovery) {
-        await saveResearchCheckpoint(order.id, token, { [`profiles${round}`]: profiles, phase: `collect${round}` });
+        await saveResearchCheckpoint(order.id, token, { [`profiles${round}`]: profiles.slice(0, candidatesPerRound), phase: `collect${round}` });
         return null;
       }
       extraProfiles = profiles;
@@ -403,8 +408,13 @@ Avoid making the first search so restrictive that it requires the exact employee
     });
     const urls = [...new Set(response.content.flatMap(v => (v as { urls?: string[] }).urls || []))];
     const candidates = researchPool(response.content, urls, excluded);
+    const discoveredDomains = new Set(candidates.map(candidate => host(candidate.urls[0])));
+    const selectedProfiles = [
+      ...extraProfiles.slice(0, candidatesPerRound),
+      ...extraProfiles.slice(candidatesPerRound).filter(entry => discoveredDomains.has(host(entry.website))),
+    ];
     await saveResearchCheckpoint(order.id, token, {
-      [`profiles${round}`]: extraProfiles,
+      [`profiles${round}`]: selectedProfiles,
       [`candidates${round}`]: candidates,
       [`urls${round}`]: urls,
       phase: `collect${round}`,
@@ -415,27 +425,29 @@ Avoid making the first search so restrictive that it requires the exact employee
     const urls = cp[`urls${round}`] as string[] || [];
     const candidates = researchPool(cp.calls?.[`search${round}`]?.content || [], urls, excluded);
     const storedPages = cp[`pages${round}`] as ResearchPage[] | undefined;
-    const profiles = (cp[`profiles${round}`] || []) as { name: string; url: string; website?: string; quote?: string }[];
-    const available = new Map<string, {website: string; quote: string}>();
-    const pool: Shortlist[] = [];
+    const profiles = (cp[`profiles${round}`] || []) as Partial<EmployerObservation>[];
+    const available = new Map<string, EmployerObservation>();
     if (!storedPages?.length) {
       for (const { name, url, website, quote } of profiles) {
-        if (!website || !quote) continue;
+        if (!name || !url || !website || !quote) continue;
         const bounds = employeeBounds(quote);
         if (!bounds || bounds.min < (criteria.employeeMin ?? 0) || bounds.max > (criteria.employeeMax ?? Infinity)) continue;
         const domain = host(website);
         if (excluded.some(d => domain === d || domain.endsWith("." + d))) continue;
-        available.set(url, { website, quote });
-        pool.push({ name, urls: [url] });
-        if (pool.length === candidatesPerRound) break;
+        available.set(url, { name, url, website, quote });
       }
     }
+    const webCandidates = candidates.filter(({ urls: [url] }) => researchBusinessSite(url));
+    const webDomains = new Set(webCandidates.map(({ urls: [url] }) => host(url)));
     const indexedDomains = new Set([...available.values()].map(e => host(e.website)));
-    const newWebCandidates = candidates.filter(({ urls: [url] }) =>
-      researchBusinessSite(url) && !indexedDomains.has(host(url)));
-    const webCount = mixedDiscovery && pool.length ? Math.min(supplementalWebSlots, newWebCandidates.length) : 0;
-    const combined = pool.length
-      ? [...pool.slice(0, candidatesPerRound - webCount), ...newWebCandidates].slice(0, candidatesPerRound)
+    const directoryCandidates = [...available.values()]
+      .filter(entry => !webDomains.has(host(entry.website)))
+      .map(({ name, url }) => ({ name, urls: [url] }));
+    const prioritizedWeb = webCandidates.sort((a, b) =>
+      Number(indexedDomains.has(host(b.urls[0]))) - Number(indexedDomains.has(host(a.urls[0]))));
+    const webCount = mixedDiscovery ? Math.min(supplementalWebSlots, prioritizedWeb.length) : 0;
+    const combined = available.size
+      ? [...directoryCandidates.slice(0, candidatesPerRound - webCount), ...prioritizedWeb].slice(0, candidatesPerRound)
       : candidates;
     const pages = storedPages?.length ? storedPages : await collectPages(combined, [...available.keys(), ...urls], excluded, available);
     const domains = [...new Set(pages.map(p => p.website))];
@@ -446,7 +458,8 @@ Avoid making the first search so restrictive that it requires the exact employee
         page.text = storageText(page.text);
       }
     }
-    await saveResearchCheckpoint(order.id, token, { [`pages${round}`]: pages, [`profilesCheckedAndInRange${round}`]: available.size });
+    const collectedProfiles = new Set(pages.filter(page => employerProfile(page.url)).map(page => page.url));
+    await saveResearchCheckpoint(order.id, token, { [`pages${round}`]: pages, [`profilesCheckedAndInRange${round}`]: collectedProfiles.size });
     if (pages.length) {
       const keys = requiredChecks(criteria);
       const check = researchCheckSchema.extend({ key: z.enum(keys) });
