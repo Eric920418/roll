@@ -402,6 +402,23 @@ test('An official declared trading name can match exactly one language of a bili
   assert.equal((await mod.groundResearch({ companies: [c] }, 'TW', criteria, pages(), branded('Sky'))).companies.length, 0);
 });
 
+test('A bilingual brand in the assessment matches a single-language title for the indexed legal employer', async () => {
+  const candidate = { ...company(), name: '參考數位股份有限公司 (SkyTools 星雲記帳)' };
+  const employer = { name: '參考數位股份有限公司', url: 'https://cd.nccu.edu.tw/company/view/123', website: candidate.website, quote: '20' };
+  const evidence = [...pages(), { company: employer.name, website: employer.website, url: employer.url, text: employer.quote }];
+  const research = runtime({ '@/lib/prisma': { prisma: { setting: {
+    findUnique: async () => ({ value: { checkedAt: new Date().toISOString(), entries: [employer] } }),
+  } } } })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+  const branded = (title: string) => async (url: string) => ({
+    url, html: '<title>' + title + '</title>' + html(0).replace(name(0), 'Cloud software'),
+  });
+  const check = (title: string, input = candidate) => research.groundResearch({ companies: [input] }, 'TW', criteria, evidence, branded(title));
+  assert.equal((await check('星雲記帳｜雲端帳務')).companies[0]?.research?.classification, 'qualified');
+  assert.equal((await check('SkyTools')).companies[0]?.research?.classification, 'qualified');
+  assert.equal((await check('Other brand')).rejections.unproven_company_identity, 1);
+  assert.equal((await check('星雲記帳', { ...candidate, name: '其他公司 (SkyTools 星雲記帳)' })).rejections.unproven_company_identity, 1);
+});
+
 test('A company can prove its legal identity on an official About page when the homepage carries a product name', async () => {
   const candidate = company();
   const employer = { name: candidate.name, url: 'https://cd.nccu.edu.tw/company/view/123', website: candidate.website, quote: '20' };

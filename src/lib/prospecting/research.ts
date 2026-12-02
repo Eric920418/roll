@@ -44,14 +44,14 @@ function conflictingEmployerDomains(entries: EmployerObservation[]) {
 }
 export const researchDirectoryDomains = ["tracxn.com", "aeroleads.com", "linkedin.com", "crunchbase.com", "zoominfo.com", "apollo.io", "clutch.co", "g2.com", "capterra.com", "goodfirms.co", "kompass.com", "ensun.io", "104.com.tw", "findit.org.tw", "findit.sme.gov.tw", "facebook.com", "instagram.com", "wikipedia.org", "yourator.co", "taiwanjobs.gov.tw", "cake.me", "wellfound.com", "medium.com", "vocus.cc", "bnext.com.tw", "moneydj.com", "sunrisemedium.com", "startuptaiwan.org", "digitimes.com.tw", "cio.com.tw", "cd.nccu.edu.tw", "fintechspace.com.tw", "investing.com", "dnb.com", "play.google.com", "stockanalysis.com", "tdcc.com.tw", "bouncewatch.com", "saastock.com", "ipros.com", "icloud.careernet.org.tw", "blog.nextrek.co", "bit.ly", "reurl.cc", "goo.gl", "linktr.ee"];
 // Companies sometimes show only one of their two trading names on the homepage.
+const tradingNameParts = (name: string) => name.match(/[A-Za-z0-9][A-Za-z0-9&.-]*(?: [A-Za-z0-9][A-Za-z0-9&.-]*)*|[\p{Script=Han}]+/gu) || [];
 function declaredBrandMatches(name: string, html: string) {
   const tag = html.match(/<meta\b[^>]*\bproperty=["']og:site_name["'][^>]*>/i)?.[0];
   const declared = tag?.match(/\bcontent=["']([^"']{1,120})["']/i)?.[1];
   if (!declared || /^(?:home|homepage|taiwan|company|software|official website|首頁|官方網站)$/i.test(declared.trim())) return false;
   const key = prospectKey(declared);
   if (key.length < 3) return false;
-  return (name.match(/[A-Za-z0-9][A-Za-z0-9&.-]*(?: [A-Za-z0-9][A-Za-z0-9&.-]*)*|[\p{Script=Han}]+/gu) || [])
-    .some(alias => prospectKey(alias) === key);
+  return tradingNameParts(name).some(alias => prospectKey(alias) === key);
 }
 export function researchBusinessSite(url: string) {
   return publicWebsite(url) && !annualReportProfile(url) && host(url) !== "startup.sme.gov.tw" && !researchDirectoryDomains.some(d => host(url) === d || host(url).endsWith("." + d));
@@ -275,10 +275,18 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
         if (!p || !normal(plainResearchText(p.html)).includes(normal(ref.quote))) return reject("unverified_quote");
       }
       const countryQuote = c.countrySource.quote;
-      const aliases = [c.name.split(/[（(]/)[0], ...[...c.name.matchAll(/[（(]([^）)]+)[）)]/g)].map(m=>m[1]), c.name.match(/^[A-Za-z][A-Za-z0-9-]{3,}\b/)?.[0] || ""].map(prospectKey).filter(v => v.length >= 3 && !/^(?:taiwan|taipei|company|software|logistics|group|holding)$/.test(v));
       const home = await cachedRead(c.website, c.website);
       const indexedEmployer = indexedEmployers.find(entry => host(entry.website) === host(c.website) &&
         pages.some(page => page.website === c.website && page.url === entry.url));
+      const legalName = c.name.split(/[（(]/)[0];
+      const tradingNames = [...c.name.matchAll(/[（(]([^）)]+)[）)]/g)].map(match => match[1]);
+      // A same-domain employer profile can establish the legal name when a
+      // first-party heading uses only one language of a bilingual brand.
+      const localizedNames = indexedEmployer && prospectKey(indexedEmployer.name) === prospectKey(legalName)
+        ? tradingNames.filter(name => /[a-z]/i.test(name) && /\p{Script=Han}/u.test(name)).flatMap(tradingNameParts)
+        : [];
+      const aliases = [legalName, ...tradingNames, ...localizedNames, c.name.match(/^[A-Za-z][A-Za-z0-9-]{3,}\b/)?.[0] || ""]
+        .map(prospectKey).filter(value => value.length >= 3 && !/^(?:taiwan|taipei|company|software|logistics|group|holding)$/.test(value));
       const identityPages = [home, ...(indexedEmployer ? [...officialPages.values()].filter(page => page && companyIdentityPath.test(new URL(page.url).pathname)) : [])];
       const brands = identityPages.filter(page => page !== null).map(page => {
         const headings = [...page.html.matchAll(/<(title|h1|footer)\b[^>]*>([\s\S]*?)<\/\1>/gi)].map(([, , value]) => value);
