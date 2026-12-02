@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type ProspectingOrder } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { pdfRuntime } from './helpers/pdf-runtime';
 import type { ResearchCriteria, ExtractedCompany } from '../src/lib/prospecting/research-contract';
+import type { ResearchCheckpoint } from '../src/lib/prospecting/research-budget';
 const criteria: ResearchCriteria = { version:1,offering:'Customer research software',industry:'B2B SaaS buyers',region:'',employeeMin:10,employeeMax:50,exclusions:'',additional:'' };
 const site=(n:number)=>`https://buyer${n}.example.com`;
 const name=(n:number)=>`B2B Buyer ${n}`;
@@ -13,7 +14,7 @@ const read=async(url:string)=>({url,html:html(Number(url.match(/buyer(\d+)/)?.[1
 const pages=(n=0)=>['about','contact'].map(p=>({company:name(n),website:site(n),url:site(n)+'/'+p,text:html(n).replace(/<[^>]+>/g,' ')}));
 const company=(n=0):ExtractedCompany=>({name:name(n),website:site(n),countrySource:{url:site(n)+'/about',quote:'Our headquarters are in Taipei, Taiwan.'},checks:[{key:'industry',status:'pass',reason:'B2B software company',source:{url:site(n)+'/about',quote:'We develop B2B software for enterprise customers.'}},{key:'market',status:'pass',reason:'Taiwan headquarters',source:{url:site(n)+'/about',quote:'Our headquarters are in Taipei, Taiwan.'}},{key:'employees',status:'pass',reason:'20 employees',source:{url:site(n)+'/about',quote:'We have 20 employees.'}}],employeeRange:{min:20,max:20},contactUrl:site(n)+'/contact',email:null,opening:'Potential software buyer; needs unconfirmed',question:'How do you currently validate customer demand?',draft:'Hello, may I ask how your team researches customer demand?'});
 const environment={ANTHROPIC_API_KEY:'mock-not-a-key',PROSPECT_SEARCH_PROVIDER:'anthropic_research'};
-function runtime(extra:Record<string,unknown>={}) {return pdfRuntime({'server-only':{},'@/lib/prisma':{prisma:{}},...extra},{process:{env:environment}});}
+function runtime(extra:Record<string,unknown>={}) {return pdfRuntime({'server-only':{},'@/lib/prisma':{prisma:{setting:{findUnique:async()=>null}}},...extra},{process:{env:environment}});}
 const mod=runtime()<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
 test('Research separates proven matches from unknown size, rejects fabricated quotes and market contradictions',async()=>{
   assert.equal((await mod.groundResearch({companies:[company()]},'TW',criteria,pages(),read)).companies[0]?.research?.classification,'qualified');
@@ -50,6 +51,34 @@ test('Research provider selection is explicit and QA-only rollout never enables 
  const load=pdfRuntime({'server-only':{}},{process:{env:{...environment,PROSPECT_AI_QA_USERS:'qa-a,qa-b'}}});
  const config=load<typeof import('../src/lib/prospecting/research-config')>('src/lib/prospecting/research-config.ts');
  assert.equal(config.researchEnabled('qa-a'),true);assert.equal(config.researchEnabled('someone'),false);assert.equal(config.legacySubmissionsDisabled(),true);
+});
+test('Workforce evidence distinguishes a company team from a customer headcount', async () => {
+  const candidate = company();
+  for (const [statement, classification] of [
+    ['Our seminar served 20 people.', 'needs_confirmation'],
+    ['服務了20人', 'needs_confirmation'],
+    ['團隊規模為20人', 'qualified'],
+  ]) {
+    candidate.checks[2].source!.quote = statement;
+    const companyPage = async (url: string) => ({ url, html: html(0).replace('We have 20 employees.', statement) });
+    const result = await mod.groundResearch({ companies: [candidate] }, 'TW', criteria, pages(), companyPage);
+    assert.equal(result.companies[0]?.research?.classification, classification, statement);
+  }
+});
+test('An independently discovered company becomes unconfirmed when employer indexes disagree on its size', async () => {
+  const checkedAt = new Date().toISOString();
+  const campus = { name: name(0), website: site(0), url: 'https://cd.nccu.edu.tw/company/view/1592', quote: '10-20' };
+  const taiwanJobs = { ...campus, url: 'https://job.taiwanjobs.gov.tw/Internet/jobwanted/company_desc2.aspx?EMPLOYER_ID=123', quote: '8 人' };
+  const research = runtime({
+    '@/lib/prisma': { prisma: { setting: {
+      findUnique: async ({ where }: { where: { key: string } }) => ({
+        value: { checkedAt, entries: [where.key.includes('nccu') ? campus : taiwanJobs] },
+      }),
+    } } },
+  })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+  const result = await research.groundResearch({ companies: [company()] }, 'TW', criteria, pages(), read);
+  assert.equal(result.companies[0]?.research?.classification, 'needs_confirmation');
+  assert.match(result.companies[0]?.research?.checks.find(check => check.key === 'employees')?.reason || '', /directories disagree/);
 });
 test('Directories and social profiles can never become a named buyer website',()=>{
  assert.equal(mod.researchBusinessSite('https://tracxn.com/d/companies/buyer'),false);
@@ -90,6 +119,52 @@ test('Research spending is metered using the actual search or extraction model',
 test('Second-round discovery uses bounded named-company queries and excludes already assessed names',()=>{
  const queries=mod.namedResearchQueries(['Known Buyer','New Buyer A','New Buyer A','New Buyer B','New Buyer C','New Buyer D','New Buyer E','New Buyer F','New Buyer G'],'TW',['Known Buyer Ltd.']);
  assert.equal(queries.length,2);assert(queries[0].includes('"New Buyer A"'));assert(queries[0].includes('Taiwan'));assert(!queries.join(' ').includes('Known Buyer'));assert(!queries.join(' ').includes('New Buyer G'));
+});
+test('A short Taiwan SaaS round checks new web candidates alongside unused employer records', async () => {
+  const employer = (i: number) => ({ name: name(i), website: site(i), url: `https://cd.nccu.edu.tw/company/view/${100 + i}`, quote: '20' });
+  const firstEmployer = employer(0);
+  const nextEmployer = employer(1);
+  const indexed = { checkedAt: new Date().toISOString(), entries: [firstEmployer, nextEmployer] };
+  const firstParty = site(2) + '/about';
+  const alreadyChecked = site(0) + '/about';
+  const discovered = [
+    { type: 'web_search_tool_result', urls: [firstParty, alreadyChecked] },
+    { type: 'tool_use', name: 'candidate_shortlist', input: { candidates: [
+      { name: name(0), urls: [alreadyChecked] },
+      { name: name(2), urls: [firstParty] },
+    ] } },
+  ];
+  const checkpoint: ResearchCheckpoint = { phase: 'search2', profiles1: [firstEmployer], pages1: pages() };
+  const paidStages: string[] = [];
+  const research = runtime({
+    '@/lib/prisma': { prisma: { setting: {
+      findUnique: async ({ where }: { where: { key: string } }) => where.key.includes('nccu') ? { value: indexed } : null,
+    } } },
+    './contact': { readPublicPage: read },
+    './research-budget': {
+      researchCheckpoint: async () => ({ row: { state: 'running' }, checkpoint }),
+      saveResearchCheckpoint: async (_id: string, _lease: string, patch: ResearchCheckpoint) => Object.assign(checkpoint, patch),
+      paidResearchCall: async (_id: string, _lease: string, stage: string) => {
+        paidStages.push(stage);
+        const saved = { content: stage === 'search2' ? discovered : [], costMicros: 0 };
+        checkpoint.calls = { ...checkpoint.calls, [stage]: saved };
+        return saved;
+      },
+    },
+  })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+  const order = { id: 'test', country: 'TW', description: 'Taiwan B2B SaaS startups', audienceRequest: {
+    criteria, definition: { exclude_domains: [] },
+  } } as unknown as ProspectingOrder;
+  await research.researchTick(order, 'test-lease');
+  assert.equal(checkpoint.phase, 'collect2');
+  assert.deepEqual(paidStages, ['search2']);
+  await research.researchTick(order, 'test-lease');
+  assert.equal(checkpoint.phase, 'check2');
+  assert.deepEqual(paidStages, ['search2', 'extract2']);
+  const collected = checkpoint.pages2 as { url: string }[];
+  assert(collected.some(p => p.url === nextEmployer.url));
+  assert(collected.some(p => p.url === firstParty));
+  assert(!collected.some(p => p.url === alreadyChecked || p.url === firstEmployer.url));
 });
 test('Durable research admission, paid checkpoints, unknown costs and qualification billing', {skip:!process.env.ROLL_REWARDS_TEST_DATABASE_URL},async t=>{
  const connectionString=process.env.ROLL_REWARDS_TEST_DATABASE_URL!;const url=new URL(connectionString);assert(['localhost','127.0.0.1','[::1]'].includes(url.hostname)&&url.pathname.startsWith('/roll_rewards_qa'));
@@ -161,6 +236,27 @@ test('Durable research admission, paid checkpoints, unknown costs and qualificat
   crash=true;const uid=await create(),o=await service.createProspectOrder(uid,body());orders.push(o.id);await tick(uid,o.id);const before=calls;await tick(uid,o.id);assert.equal(calls,before);
   assert.equal((await service.getProspectOrder(uid,o.id)).tokenFee?.status,'released');await db.user.delete({where:{id:uid}});
   const spend=await db.prospectingResearchSpend.findUniqueOrThrow({where:{orderId:o.id}});assert.equal(spend.state,'unknown');assert.equal(spend.heldMicros,3000000);
+ });
+ await t.test('An uncertain second call retains the first verified companies and shows the original error', async () => {
+  partial = true;
+  crash = false;
+  const uid = await create();
+  const order = await service.createProspectOrder(uid, body());
+  orders.push(order.id);
+  for (let phase = 0; phase < 3; phase++) await tick(uid, order.id);
+  crash = true;
+  await tick(uid, order.id);
+  crash = false;
+  partial = false;
+  const view = await service.getProspectOrder(uid, order.id);
+  assert.equal(view.status, 'completed');
+  assert.equal(view.qualifiedCount, 2);
+  assert.equal(view.tokenFee?.status, 'released');
+  assert.match(view.error || '', /AI research failed/);
+  const spend = await db.prospectingResearchSpend.findUniqueOrThrow({ where: { orderId: order.id } });
+  assert.equal(spend.state, 'unknown');
+  assert.equal(spend.heldMicros, 3000000);
+  assert.equal((await worker.recheckProspectOrder(uid, order.id)).qualifiedCount, 2);
  });
  await t.test('Monthly cap is enforced transactionally before any member Token hold',async()=>{
   const left=(await budget.researchBudget(db as never)).remainingMicros, id=randomUUID();orders.push(id);await db.prospectingResearchSpend.create({data:{orderId:id,period:new Date().toISOString().slice(0,7),costMicros:left-4000000,heldMicros:0,state:'settled'}});
@@ -237,7 +333,7 @@ test('TaiwanJobs headcounts bind to the exact employer profile, linked domain, f
   const url = 'https://job.taiwanjobs.gov.tw/Internet/jobwanted/company_desc2.aspx?EMPLOYER_ID=123';
   const checkedAt = new Date().toISOString();
   const row = { name: name(0), website: site(0), url, quote: '20 人' };
-  const { currentEmployerIndex, taiwanJobsKey } = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
+  const { currentEmployerIndex, taiwanJobsKey, campusKey } = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
   const data = { checkedAt, entries: [row] };
   assert.ok(currentEmployerIndex(data));
   assert.equal(currentEmployerIndex({ ...data, entries: [row, { ...row, url: 'https://www.yourator.co/companies/x' }] }), null);
@@ -245,6 +341,7 @@ test('TaiwanJobs headcounts bind to the exact employer profile, linked domain, f
   assert.equal(mod.researchBusinessSite(url), false);
   assert.equal(mod.researchPool([], [url, url + '4'], []).length, 2);
   const source = runtime({ '@/lib/prisma': { prisma: { setting: { findUnique: async ({where}: {where:{key:string}}) => {
+    if (where.key === campusKey) return null;
     assert.equal(where.key, taiwanJobsKey);
     return { value: data };
   } } } } })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
@@ -271,12 +368,14 @@ test('NCCU employer-reported intervals are bound to the directory, domain and ex
   const c = company();
   const row = {url, name:c.name, website:c.website, quote:'10-20'};
   const data = { checkedAt:new Date().toISOString(), entries:[row] };
-  const {currentEmployerIndex, employeeBounds} = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
+  const {currentEmployerIndex, employeeBounds, campusKey} = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
   assert.ok(currentEmployerIndex(data));
   assert.equal(employeeBounds('110,'), null);
   assert.equal(employeeBounds('50-10'), null);
   assert.equal(mod.researchBusinessSite(url), false);
-  const source = runtime({'@/lib/prisma': { prisma: { setting: {findUnique: async () => ({value:data})} } }})<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+  const source = runtime({'@/lib/prisma': { prisma: { setting: {
+    findUnique: async ({where}: {where:{key:string}}) => where.key === campusKey ? {value:data} : null,
+  } } }})<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
   const evidence = [...pages(), {company:c.name, website:c.website, url, text:row.quote}];
   c.checks[2].source = {url, quote:row.quote};
   c.employeeRange = null;

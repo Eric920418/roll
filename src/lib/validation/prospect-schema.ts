@@ -10,8 +10,12 @@ export function publicWebsite(value: string) {
     return u.protocol === "https:" && !u.username && !u.password && !u.port && !/^(?:localhost|.*\.localhost|.*\.local|.*\.internal|\[.*\]|[\d.]+)$/.test(u.hostname.replace(/\.$/, "")) && u.hostname.includes(".");
   } catch { return false; }
 }
-export const specialistContactSource = (url: string) => /(?:^|[/#_.-])(?:privacy|legal|careers?|jobs?|recruitment|terms)(?:$|[/#_.-])/i.test(new URL(url).pathname);
-export const specialistInbox = (email: string) => /^(?:no.?reply|privacy|dpo|abuse|security|jobs|careers|legal)@/i.test(email);
+export const specialistContactSource = (url: string) => /(?:^|[/#_.-])(?:privacy|legal|careers?|jobs?|recruit(?:ing|ment)?|terms)(?:$|[/#_.-])/i.test(new URL(url).pathname);
+export function specialistInbox(email: string) {
+  const [mailbox] = email.split("@");
+  return /^(?:no.?reply|privacy|dpo|abuse|security|legal)$/i.test(mailbox) ||
+    /(?:^|[+._-])(?:hr|human-resources|careers?|jobs?|recruit(?:ing|ment)?)(?:$|[+._-])/i.test(mailbox);
+}
 const url = z.string().max(2000).refine(publicWebsite, "Public HTTPS website required");
 const citation = z.object({ url, quote: z.string().trim().min(1).max(1000) }).strict();
 const contactSchema = z.object({ kind: z.enum(["page", "email"]), value: z.string().trim().min(1).max(2000), source: citation }).strict().refine(c => c.kind === "page" ? publicWebsite(c.value) : c.value.length <= 254 && z.email().safeParse(c.value).success, "Valid public contact page or email required");

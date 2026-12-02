@@ -1,6 +1,6 @@
 import { researchRequest, researchTick, recheckResearch } from "./research";
 import { researchSelected, legacySubmissionsDisabled } from "./research-config";
-import { finishResearchSpend } from "./research-budget";
+import { finishResearchSpend, researchCheckpoint } from "./research-budget";
 import { researchQualified } from "./research-contract";
 import "server-only";
 import { resourceFee, settleTokens } from "@/lib/tokens/service";
@@ -147,7 +147,14 @@ async function processBackup(order: ProspectingOrder, token: string) {
   await ownedUpdate(order.id, token, { status: "checking", providerRequest: json({ ...request, costMicros: research.costMicros }), providerResult: json({ provider: backupProvider, raw: research.raw, urls: research.urls, diagnostics: research.diagnostics, companies: [] }) });
   return false;
 }
-async function completeResearch(order: ProspectingOrder, token: string, result: { companies: PublicProspect[]; rejections: Record<string, number>; raw?: unknown; pages?: unknown }, recheck = false) {
+type ResearchDelivery = {
+  companies: PublicProspect[];
+  rejections: Record<string, number>;
+  raw?: unknown;
+  pages?: unknown;
+  warning?: ProspectingError;
+};
+async function completeResearch(order: ProspectingOrder, token: string, result: ResearchDelivery, recheck = false) {
   await prisma.$transaction(async raw => {
     const tx = raw as unknown as Prisma.TransactionClient;
     await lockMember(tx, order.userId);
@@ -161,8 +168,8 @@ async function completeResearch(order: ProspectingOrder, token: string, result: 
     if (!recheck && fee) await settleTokens(tx, fee.id, qualified === order.count ? "capture" : "refund", qualified === order.count ? "五家條件與聯絡來源均符合 / Five companies fully verified" : "完全符合不足五家，原預扣退回 / Fewer than five fully qualified; hold returned", true);
     if (!recheck && order.poc && qualified === order.count && !await tx.prospectingTrialGrant.findUnique({ where: { userId: order.userId } })) await tx.prospectingTrialGrant.create({ data: { userId: order.userId, orderId: order.id } });
     await tx.prospectingOrder.update({ where: { id: order.id }, data: { result: json(companies), rejections: json(result.rejections), status: companies.length || recheck ? "completed" : "failed", checkedAt: new Date(), ...(!recheck ? { reservedCount: 0, deliveredCount: companies.length, deliveredAt: companies.length ? new Date() : null, providerResult: json({ provider: "anthropic_research", raw: result.raw, pages: result.pages }) } : {}),
-      failureCode: !recheck && qualified < order.count ? "delivery_refunded" : fresh.failureCode,
-      failureMessage: !recheck && qualified < order.count ? "完全符合不足五家，會員預扣已退回；待確認名單保留 / Fewer than five fully qualified; member hold returned, unconfirmed leads retained" : fresh.failureMessage,
+      failureCode: result.warning?.code ?? (!recheck && qualified < order.count ? "delivery_refunded" : fresh.failureCode),
+      failureMessage: result.warning?.message ?? (!recheck && qualified < order.count ? "完全符合不足五家，會員預扣已退回；待確認名單保留 / Fewer than five fully qualified; member hold returned, unconfirmed leads retained" : fresh.failureMessage),
     } });
     if (!recheck) await finishResearchSpend(tx, order.id);
   });
@@ -216,6 +223,20 @@ async function failedAttempt(order: ProspectingOrder, token: string, error: unkn
   // Only an explicit rejection before acceptance releases a reservation. Never recreate an uncertain operation.
   const research = researchRequest(fresh.providerRequest);
   const backup = Boolean(backupRequest(fresh.providerRequest));
+  if (research && known && error.code === "research_call_unconfirmed") {
+    const { checkpoint } = await researchCheckpoint(order.id);
+    const verified = checkpoint.accepted as PublicProspect[] | undefined;
+    if (checkpoint.phase?.endsWith("2") && verified?.length) {
+      await completeResearch(fresh, token, {
+        companies: verified,
+        rejections: (checkpoint.rejections || {}) as Record<string, number>,
+        raw: (checkpoint.raw1 as { companies?: unknown })?.companies || [],
+        pages: checkpoint.pages1 || [],
+        warning: error,
+      });
+      return;
+    }
+  }
   const definite = research || backup && fresh.status !== "checking" || !fresh.providerOrderId && known && [400, 401, 402, 403, 404].includes(error.status);
   const delayed = Date.now() - (fresh.submittedAt || fresh.createdAt).getTime() > 40 * MINUTE_MS;
   const retry = Math.max(15, known ? error.retryAfter : 60, Math.min(300, 15 * 2 ** Math.min(fresh.attempts, 4)));

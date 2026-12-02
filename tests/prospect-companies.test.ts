@@ -137,7 +137,7 @@ test("Public contact routes require exact official evidence; homepages, fabricat
   assert.equal(check({ kind: "email", value: "hello@other-company.com", source: directoryEmail }, directoryEmail).length, 0, "Published directory contact data cannot establish the directory as this company's official site");
   const foreign = { ...email, url: "https://directory.example.com/contact" };
   assert.equal(check({ kind: "email", value: "hello@new.example.com", source: foreign }, foreign).length, 0);
-  for (const mailbox of ["no-reply", "privacy", "jobs", "legal"]) {
+  for (const mailbox of ["no-reply", "privacy", "jobs", "legal", "hr", "recruitment", "buyer-hr"]) {
     const source = { ...email, quote: `${mailbox}@new.example.com` };
     assert.equal(check({ kind: "email", value: source.quote, source }, source).length, 0);
   }
