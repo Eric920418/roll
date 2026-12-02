@@ -8,7 +8,13 @@ import { providerCompanySchema, type PublicProspect } from "./schema";
 const host = (url: string) => new URL(url).hostname.replace(/^www\./, "");
 const official = (url: string, website: string) => publicWebsite(url) && (host(url) === host(website) || host(url).endsWith(`.${host(website)}`));
 const maxHtmlBytes = 1_048_576;
-const contactPath = (url: string) => /(?:contact|enquir|inquir|聯絡|聯繫|联系我们)/i.test(new URL(url).pathname + new URL(url).hash) && !/(?:privacy|legal|careers?|jobs?|terms)/i.test(new URL(url).pathname);
+export function contactPath(url: string) {
+  const { pathname, hash } = new URL(url);
+  try {
+    const path = decodeURI(pathname);
+    return /(?:contact|enquir|inquir|聯絡|聯繫|联系我们)/i.test(path + decodeURI(hash)) && !/(?:privacy|legal|careers?|jobs?|terms)/i.test(path);
+  } catch { return false; }
+}
 export async function readPublicPage(value: string, website: string): Promise<{ url: string; html: string } | null> {
   const signal = AbortSignal.timeout(7000); let url = value;
   for (let redirects = 0; redirects <= 2; redirects++) {

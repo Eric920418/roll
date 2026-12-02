@@ -99,8 +99,11 @@ def observe(item):
 
 def refresh():
     checked_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    queries = [{"jobno": n} for n in ("080201", "080202", "080203", "080205", "080301", "080302", "080304", "080190", "210303", "210304")]
-    queries += [{"zipno": n} for n in ("100", "104", "105", "106", "110", "114", "115", "220", "231", "300", "407", "701", "806")]
+    queries = [{"jobno": n} for n in ("08", "080201", "080202", "080203", "080205", "080301", "080302", "080304", "080190", "210301", "210303", "210304")]
+    queries += [{"zipno": n} for n in (
+        "100", "104", "105", "106", "110", "114", "115", "220", "221", "231", "235", "242",
+        "300", "302", "330", "403", "404", "407", "408", "701", "702", "710", "800", "802", "806", "807", "813",
+    )]
     employers = {}
     for query in queries:
         discover(read(FEED + "?" + urlencode(dict(query, count=1000))), employers)

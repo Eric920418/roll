@@ -10,7 +10,11 @@ from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 BASE = "https://cd.nccu.edu.tw"
-KEYWORDS = ("軟體", "雲端", "平台", "科技", "資訊", "數位", "系統", "商務", "智能", "智慧", "創新", "零售", "新創", "管理", "行銷", "資料", "互動", "雲")
+KEYWORDS = (
+    "SaaS", "訂閱", "POS", "CRM", "ERP", "電商", "人資", "人工智慧", "數據", "資安", "software",
+    "軟體", "雲端", "平台", "科技", "資訊", "數位", "系統", "商務", "智能", "智慧",
+    "創新", "零售", "新創", "管理", "行銷", "資料", "互動", "雲",
+)
 PROFILE = re.compile(r'https://cd\.nccu\.edu\.tw/company/view/[1-9]\d*')
 PRODUCT = re.compile(r'SaaS|軟體即服務|軟體服務平台|雲端(?:軟體|系統|平台)|訂閱制', re.I)
 BUSINESS = re.compile(r'B2B|企業客戶|企業用戶|商家|品牌客戶|企業級|ERP|CRM|POS 系統', re.I)

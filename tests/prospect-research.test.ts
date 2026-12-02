@@ -120,28 +120,47 @@ test('Second-round discovery uses bounded named-company queries and excludes alr
  const queries=mod.namedResearchQueries(['Known Buyer','New Buyer A','New Buyer A','New Buyer B','New Buyer C','New Buyer D','New Buyer E','New Buyer F','New Buyer G'],'TW',['Known Buyer Ltd.']);
  assert.equal(queries.length,2);assert(queries[0].includes('"New Buyer A"'));assert(queries[0].includes('Taiwan'));assert(!queries.join(' ').includes('Known Buyer'));assert(!queries.join(' ').includes('New Buyer G'));
 });
-test('A short Taiwan SaaS round checks new web candidates alongside unused employer records', async () => {
+test('A short Taiwan SaaS round uses new official pages and reserve candidates to fill five verified places', async () => {
+  const criteriaWithExclusions = { ...criteria, exclusions: 'Agencies and consultants' };
+  const assess = (i: number) => {
+    const buyer = company(i);
+    buyer.checks.push({ key: 'exclusions', status: 'pass', reason: 'Own B2B software', source: buyer.checks[0].source });
+    return buyer;
+  };
   const employer = (i: number) => ({ name: name(i), website: site(i), url: `https://cd.nccu.edu.tw/company/view/${100 + i}`, quote: '20' });
   const firstEmployer = employer(0);
   const nextEmployer = employer(1);
   const rankedLower = employer(20);
   const indexed = {
     checkedAt: new Date().toISOString(),
-    entries: [firstEmployer, nextEmployer, ...Array.from({ length: 9 }, (_, i) => employer(i + 3)), rankedLower],
+    entries: [firstEmployer, nextEmployer, ...Array.from({ length: 14 }, (_, i) => employer(i + 3)), rankedLower],
   };
   const firstParty = site(2) + '/about';
   const pricing = site(20).replace('https://', 'https://www.') + '/pricing';
   const unavailableProduct = site(1) + '/products';
   const alreadyChecked = site(0) + '/about';
-  const assessed = company(20);
+  const salesPage = new URL('/contact/sales', pricing).href;
+  const legalPage = site(0) + '/legal/terms';
+  const pending = assess(0);
+  pending.checks[3] = { ...pending.checks[3], status: 'unknown', source: null };
+  const first = await mod.groundResearch({ companies: [pending] }, 'TW', criteriaWithExclusions, pages(), read);
+  assert.equal(first.companies[0]?.research?.classification, 'needs_confirmation');
+  const resolved = assess(0);
+  resolved.countrySource.url = legalPage;
+  resolved.checks[1].source!.url = legalPage;
+  resolved.checks[3].source = { url: legalPage, quote: 'We develop B2B software for enterprise customers.' };
+  const assessed = assess(20);
   assessed.countrySource.url = pricing;
   assessed.checks[0].source!.url = pricing;
   assessed.checks[1].source!.url = pricing;
   assessed.checks[2].source = { url: rankedLower.url, quote: rankedLower.quote };
-  assessed.contactUrl = new URL('/contact', pricing).href;
-  const assessment = [{ type: 'tool_use', name: 'assess_buyers', input: { companies: [assessed] } }];
+  assessed.checks[3].source = assessed.checks[0].source;
+  assessed.contactUrl = null;
+  const unsupported = assess(2);
+  unsupported.checks[0].source!.quote = 'A fabricated company product';
+  const assessment = [{ type: 'tool_use', name: 'assess_buyers', input: { companies: [unsupported, assessed, resolved, ...[3, 4, 5].map(assess)] } }];
   const discovered = [
-    { type: 'web_search_tool_result', urls: [firstParty, pricing, unavailableProduct, alreadyChecked] },
+    { type: 'web_search_tool_result', urls: [firstParty, pricing, salesPage, unavailableProduct, alreadyChecked, legalPage] },
     { type: 'tool_use', name: 'candidate_shortlist', input: { candidates: [
       { name: name(0), urls: [alreadyChecked] },
       { name: name(2), urls: [firstParty] },
@@ -149,15 +168,21 @@ test('A short Taiwan SaaS round checks new web candidates alongside unused emplo
       { name: name(1), urls: [unavailableProduct] },
     ] } },
   ];
-  const checkpoint: ResearchCheckpoint = { phase: 'search2', profiles1: [firstEmployer], pages1: pages() };
+  const checkpoint: ResearchCheckpoint = {
+    phase: 'search2', profiles1: [firstEmployer], pages1: pages(), raw1: { companies: [pending] }, accepted: first.companies,
+  };
   const paidStages: string[] = [];
-  const { verifyCompany } = runtime()<typeof import('../src/lib/prospecting/contact')>('src/lib/prospecting/contact.ts');
+  const realContact = runtime()<typeof import('../src/lib/prospecting/contact')>('src/lib/prospecting/contact.ts');
   const research = runtime({
     '@/lib/prisma': { prisma: {
       setting: { findUnique: async ({ where }: { where: { key: string } }) => where.key.includes('nccu') ? { value: indexed } : null },
       prospectingResearchSpend: { findUniqueOrThrow: async () => ({ costMicros: 0 }) },
     } },
-    './contact': { verifyCompany, readPublicPage: async (url: string) => url === unavailableProduct ? null : read(url) },
+    './contact': { ...realContact, readPublicPage: async (url: string) => {
+      if (url === unavailableProduct || url === site(20) + '/contact' || url === new URL('/contact', pricing).href) return null;
+      const page = await read(url);
+      return { ...page, html: page.html + '<a href="/about">About</a>' };
+    } },
     './research-budget': {
       researchCheckpoint: async () => ({ row: { state: 'running' }, checkpoint }),
       saveResearchCheckpoint: async (_id: string, _lease: string, patch: ResearchCheckpoint) => Object.assign(checkpoint, patch),
@@ -170,7 +195,7 @@ test('A short Taiwan SaaS round checks new web candidates alongside unused emplo
     },
   })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
   const order = { id: 'test', country: 'TW', description: 'Taiwan B2B SaaS startups', audienceRequest: {
-    criteria, definition: { exclude_domains: [] },
+    criteria: criteriaWithExclusions, definition: { exclude_domains: [] },
   } } as unknown as ProspectingOrder;
   await research.researchTick(order, 'test-lease');
   assert.equal(checkpoint.phase, 'collect2');
@@ -184,11 +209,15 @@ test('A short Taiwan SaaS round checks new web candidates alongside unused emplo
   assert(collected.some(p => p.url === firstParty));
   assert(collected.some(p => p.url === pricing && p.website === rankedLower.website));
   assert(collected.some(p => p.url === rankedLower.url && p.website === rankedLower.website && p.text.endsWith(rankedLower.quote)));
-  assert.equal(new Set(collected.map(p => p.website)).size, 10);
-  assert(!collected.some(p => p.url === alreadyChecked || p.url === firstEmployer.url));
+  assert.equal(new Set(collected.map(p => p.website)).size, 14);
+  assert.equal(collected.filter(p => p.url === alreadyChecked).length, 1);
+  assert(collected.some(p => p.url === legalPage));
   const result = await research.researchTick(order, 'test-lease');
-  assert.equal(result?.companies[0]?.research?.classification, 'qualified');
-  assert.equal(result?.companies[0]?.contact.value, assessed.contactUrl);
+  assert.equal(result?.companies.length, 5);
+  assert(result?.companies.every(c => c.research?.classification === 'qualified'));
+  assert.equal(result.companies.find(c => c.website === rankedLower.website)?.contact.value, salesPage);
+  assert.equal(result.companies.filter(c => c.website === resolved.website).length, 1);
+  assert.equal(result.rejections.unverified_quote, 1);
   assert.deepEqual(paidStages, ['search2', 'extract2']);
 });
 test('Durable research admission, paid checkpoints, unknown costs and qualification billing', {skip:!process.env.ROLL_REWARDS_TEST_DATABASE_URL},async t=>{
@@ -198,7 +227,7 @@ test('Durable research admission, paid checkpoints, unknown costs and qualificat
  type Call={tools:{name:string}[];model:string;thinking?:{type:string};tool_choice?:{type:string}};
  const validateModel=(p:Call)=>{if(p.model==='claude-sonnet-5-5'){assert.equal(p.thinking?.type,'between_tools');assert.equal(p.tool_choice?.type,'auto');}};
  class Fake {messages={countTokens:async(p:Call)=>{validateModel(p);if(countFailure)throw Object.assign(Error("Unauthorized private key"),{status:401});return {input_tokens:1000};},create:async(p:Call)=>{validateModel(p);calls++;if(crash)throw Error('private secret');const search=p.tools.some(t=>t.name==='web_search');if(invalidExtraction&&!search)throw Object.assign(Error('Rejected'),{status:400,requestID:'req-test-rejected',error:{error:{type:'invalid_request_error',message:'Unsupported parameter sk-ant-test-private'}}});return {content:search?[{type:'web_search_tool_result',content:Array.from({length:zero?0:5},(_,i)=>({url:site(i)+'/about'}))},{type:'tool_use',name:'candidate_shortlist',input:{candidates:Array.from({length:zero?0:5},(_,i)=>({name:name(i),urls:[site(i)+'/about']}))}}]:[{type:'tool_use',name:'assess_buyers',input:{companies:Array.from({length:5},(_,i)=>{const c=company(i);if(partial&&i>=2){c.employeeRange=null;c.checks[2]={...c.checks[2],status:'unknown',source:null};}return c;})}}],usage:{input_tokens:1000,output_tokens:500,server_tool_use:{web_search_requests:search?2:0}},_request_id:'test-trace'};}};}
- const load=runtime({'@/lib/prisma':{prisma:db},'@anthropic-ai/sdk':Fake,'@/lib/prospecting/schedule':{invalidateProspectingSchedule(){}},'@/lib/network/access':{features:async()=>({prospects:true}),networkAccount:async()=>({effectivePlan:'business'})},'./contact':{readPublicPage:read,verifyCompany:realContact.verifyCompany}});
+ const load=runtime({'@/lib/prisma':{prisma:db},'@anthropic-ai/sdk':Fake,'@/lib/prospecting/schedule':{invalidateProspectingSchedule(){}},'@/lib/network/access':{features:async()=>({prospects:true}),networkAccount:async()=>({effectivePlan:'business'})},'./contact':{...realContact,readPublicPage:read}});
  const service=load<typeof import('../src/lib/prospecting/service')>('src/lib/prospecting/service.ts'),worker=load<typeof import('../src/lib/prospecting/worker')>('src/lib/prospecting/worker.ts'),budget=load<typeof import('../src/lib/prospecting/research-budget')>('src/lib/prospecting/research-budget.ts');
  async function create(){const u=await db.user.create({data:{email:`research-${randomUUID()}@example.invalid`,plan:'business'}});users.push(u.id);return u.id;}
  const body=()=>({requestId:randomUUID(),provider:'anthropic_research' as const,pricingVersion:1,revision:0,country:'TW',description:'Taiwan B2B SaaS companies',criteria,count:5 as const});
