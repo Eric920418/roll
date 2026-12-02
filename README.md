@@ -8,6 +8,18 @@
 
 # 台灣 B2B SaaS 搜尋更新
 
+驗收訂單 `29ba07e1-78ca-4e65-ba5e-bd9a5b453f74` 已在修正版正式環境完成同單免費重核。以原本的台灣 B2B SaaS、10–50 人及排除條件，共 5 家合格、5 家有官方商務聯絡入口、0 家待確認。兩家規模有出入的公司由原單已蒐證的候補替換。達標後解除 Production 測試帳號限制，依既有會員資格提供 AI 搜尋。
+
+| 公司 | 採用的員工數來源 | 商務聯絡入口 |
+| --- | --- | --- |
+| 雲想科技 ThinkCloud | [金融科技創新園區，35 人](https://www.fintechspace.com.tw/zh-hant/fintech_team/%E9%9B%B2%E6%83%B3%E7%A7%91%E6%8A%80-thinkcloud/) | [官方洽詢](https://www.thinkcloud.com.tw/contact-us) |
+| 匯雲數位 藍途記帳 | [金融科技創新園區，10 人](https://www.fintechspace.com.tw/zh-hant/fintech_team/%E5%8C%AF%E9%9B%B2%E6%95%B8%E4%BD%8D-nextrek/) | [官方方案與洽詢](https://www.nextrek.co/pricing.html) |
+| 數位身分 Authme | [金融科技創新園區，15 人](https://www.fintechspace.com.tw/zh-hant/fintech_team/%E6%95%B8%E4%BD%8D%E8%BA%AB%E5%88%86/) | [官方聯絡資訊](https://authme.com/term-of-service/) |
+| 景宜 WEBA | [經濟部社會創新平台，30 人](https://startup.sme.gov.tw/sitaiwan/Home/Org?Fid=3770) | [官網企業方案表單](https://weba.cloud/pricing/) |
+| 究心公益科技 GeoThings | [經濟部社會創新平台，10 人](https://startup.sme.gov.tw/sitaiwan/Home/Org?Fid=249) | [官方商務聯絡](https://geothings.tw/contact/) |
+
+本單平台實支 US$0.137150，測試帳號結算 20 點，重核沿用原單記錄與公開網頁，追加費用和點數均為 0。對帳時本 UTC 月支出 US$1.309761，未結算預留 US$0，可用 US$28.690239。沿用單筆目標 US$0.50、單筆硬上限 US$3 及每 UTC 月 US$30。完整隔離測試 782 項通過，零失敗及略過。已核對官方聯絡入口可用，驗收未寄信或提交外部表單。
+
 2026-12-03 正式驗收訂單 `29ba07e1-78ca-4e65-ba5e-bd9a5b453f74` 首次回傳五家有公開商務聯絡方式，跨來源查核後有兩家規模待確認。葳騰科技的雇主資料分別列 50 和 51–200 人，英睿科技分別列 10–20 和 1–10 人。保留人工核對的兩筆反證，查核及候選篩選均會比對使用者指定區間，頁面可回查原始資料。[葳騰規模](https://www.cake.me/companies/bqool.com/team?locale=ja) · [英睿規模](https://www.cake.me/companies/inraytek?locale=en)
 
 同一訂單原有七份候選評估。經濟部社創平台的「30」與「10」是完整的員工欄位原文，先前短引文規則將兩家略過。修正後，該平台與政大名錄的專用員工欄位可保留短數字，仍逐筆比對正式快照、公司網域和原文。免費重核可從原單已保存的用量紀錄取回這類候選，再用原單的頁面記錄和目前公開來源查核。對指定的主業類別排除條件，若已有台灣公司身分、合格人數、官方軟體公司介紹及產品訂閱方案，可據此確認主業。任意自訂排除條件照原規則查核。
