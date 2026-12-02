@@ -8,6 +8,10 @@
 
 # 台灣 B2B SaaS 搜尋更新
 
+2026-12-02 第四筆正式驗收 `008c2dbe-989e-4c6b-b2e9-977c4b28de3e` 要求 5 家。找到 5 家有官方商務聯絡管道，其中 4 家符合台灣 B2B SaaS、10–50 人與排除條件。合格的是安永金融科技、匯雲數位（藍途記帳）、數位身分（Authme）、雲想科技（ThinkCloud）。兩家不同來源的刊載人數有差異，但都在目標範圍內。第五家奧德上有產品與官方聯絡方式，系統列規模待確認，人工查到企業徵才頁刊載 5 人，低於門檻。正式 API 免費重核同一筆仍為 4 家合格、1 家待確認。五家單筆驗收及穩定性仍待達標，正式會員入口維持關閉。[安永金融科技](https://www.anyong.com.tw/about-16435) · [藍途記帳](https://www.nextrek.co/about-us) · [Authme](https://authme.com/zh_tw/contact-us/) · [ThinkCloud](https://www.thinkcloud.com.tw/contact-us) · [奧德上雇主資料](https://www.104.com.tw/company/1a2x6bnrnw)
+
+第四筆預扣 20 點全退、正式帳本 US$0.240076，免費重核無新增費用。這四筆測試合計 US$0.771920，最高單筆 US$0.240076。本 UTC 月已知費用 US$1.172611，無預留或未知費用，可用 US$28.827389。平台目標 US$0.50／筆、硬上限 US$3／筆、每 UTC 月 US$30。完整 `pnpm test` 通過 779 項、零失敗及略過，TypeScript 與變更檔 ESLint 通過。
+
 官網查核改以 [IANA IPv4 保留網段](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml) 精確區分公開與保留網址，修正數位身分等企業的公開 WordPress 主機被擋；企業首頁 HTML 上限提高至 2 MiB，以讀取雲想等圖文較多的官網。仍逐次在同一官方網域檢查 DNS、重新導向、回應類型及時間，超過大小即停止。
 
 雇主名錄明確連到公司網站時，公司名稱也核對已驗證的同網域關於、聯絡與法律頁面。若官網商務表單的 HubSpot 資料區域有遷移，只接受 HubSpot 指定網域的相同表單資料，仍檢查已發布、信箱及留言欄位。
