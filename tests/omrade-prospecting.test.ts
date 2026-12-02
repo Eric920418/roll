@@ -128,10 +128,11 @@ test("HTML reader pins public DNS, rejects private/oversized/non-HTML sources an
   const url = "https://buyer.example.com/contact", website = "https://buyer.example.com";
   assert(await checker([{}]).read(url, website));
   for (const address of ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1"]) assert.equal(await checker([{}], address).read(url, website), null);
-  const large = "<p>Public contact page</p>" + " ".repeat(828604);
+  const large = "<p>Public contact page</p>" + " ".repeat(1_690_000);
   assert.equal((await checker([{ size: Buffer.byteLength(large), html: large }]).read(url, website))?.html, large);
   assert.equal((await checker([{ html: large }]).read(url, website))?.html, large);
-  for (const reply of [{ status: 403 }, { type: "application/pdf" }, { size: 1048577 }, { html: "x".repeat(1048577) }]) assert.equal(await checker([reply]).read(url, website), null);
+  const oversized = 2 * 1024 * 1024 + 1;
+  for (const reply of [{ status: 403 }, { type: "application/pdf" }, { size: oversized }, { html: "x".repeat(oversized) }]) assert.equal(await checker([reply]).read(url, website), null);
   assert(await checker([{ status: 302, location: "/contact-us" }, {}]).read(url, website));
   for (const location of ["http://buyer.example.com/contact", "https://different.example.com/contact", "https://127.0.0.1/contact"]) { const c = checker([{ status: 302, location }, {}]); assert.equal(await c.read(url, website), null); assert.equal(c.attempts(), 1); }
   const loop = checker(Array(4).fill({ status: 302, location: "/contact" })); assert.equal(await loop.read(url, website), null); assert.equal(loop.attempts(), 3);

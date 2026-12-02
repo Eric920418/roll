@@ -402,6 +402,47 @@ test('An official declared trading name can match exactly one language of a bili
   assert.equal((await mod.groundResearch({ companies: [c] }, 'TW', criteria, pages(), branded('Sky'))).companies.length, 0);
 });
 
+test('A company can prove its legal identity on an official About page when the homepage carries a product name', async () => {
+  const candidate = company();
+  const employer = { name: candidate.name, url: 'https://cd.nccu.edu.tw/company/view/123', website: candidate.website, quote: '20' };
+  const evidence = [...pages(), { company: candidate.name, website: candidate.website, url: employer.url, text: employer.quote }];
+  const research = runtime({ '@/lib/prisma': { prisma: { setting: {
+    findUnique: async () => ({ value: { checkedAt: new Date().toISOString(), entries: [employer] } }),
+  } } } })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+  const identity = async (url: string) => ({ url, html: url.endsWith('/about') ? html(0) : html(0).replace(name(0), 'Different product name') });
+  assert.equal((await research.groundResearch({ companies: [candidate] }, 'TW', criteria, evidence, identity)).companies.length, 1);
+  assert.equal((await research.groundResearch({ companies: [candidate] }, 'TW', criteria, pages(), identity)).rejections.unproven_company_identity, 1);
+  const quotePages = async (url: string) => ({ url, html: html(0).replace(name(0), 'Different product name') + '<p>One customer is ' + name(0) + '</p>' });
+  assert.equal((await research.groundResearch({ companies: [candidate] }, 'TW', criteria, evidence, quotePages)).rejections.unproven_company_identity, 1);
+});
+
+test('A current registered office is verified only for the exact legal name and domain from an approved employer profile', async () => {
+  const employer = { name: '示範雲股份有限公司', url: 'https://www.fintechspace.com.tw/zh-hant/fintech_team/example/', website: site(0), quote: '20 人', sourceUpdatedAt: new Date().toISOString().slice(0, 10) };
+  const address = '臺北市中正區南海路1號13樓';
+  const row = { Company_Name: employer.name, Company_Location: address, Company_Status_Desc: '核准設立' };
+  const load: typeof fetch = async input => {
+    const url = new URL(String(input));
+    assert.equal(url.origin, 'https://data.gcis.nat.gov.tw');
+    assert.equal(url.searchParams.get('$filter'), 'Company_Name like 示範雲股份有限公司 and Company_Status eq 01');
+    return Response.json([row]);
+  };
+  const research = pdfRuntime({ 'server-only': {}, '@/lib/prisma': { prisma: { setting: {
+    findUnique: async () => ({ value: { checkedAt: new Date().toISOString(), entries: [employer] } }),
+  } } } }, { fetch: load, process: { env: environment } })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+  const registry = await research.registeredOffice(employer.name);
+  assert.equal(registry?.address, address);
+  assert.equal(await research.registeredOffice('美商示範雲股份有限公司'), null);
+  const candidate = company();
+  candidate.countrySource = { url: registry!.url, quote: address };
+  candidate.checks[1].source = candidate.countrySource;
+  const evidence = [...pages(), { company: employer.name, website: site(0), url: employer.url, text: employer.quote },
+    { company: employer.name, website: site(0), url: registry!.url, text: address }];
+  assert.equal((await research.groundResearch({ companies: [candidate] }, 'TW', criteria, evidence, read)).companies[0]?.research?.classification, 'qualified');
+  row.Company_Name = '名稱不同股份有限公司';
+  assert.equal((await research.groundResearch({ companies: [candidate] }, 'TW', criteria, evidence, read)).rejections.unverified_registered_office, 1);
+  assert.equal((await research.groundResearch({ companies: [candidate] }, 'TW', criteria, evidence.filter(page => page.url !== employer.url), read)).rejections.untrusted_source, 1);
+});
+
 test('A public business email is verified on the official page that actually published it', async () => {
   const c = { ...company(), email: 'sales@buyer-mail.example' };
   const evidence = pages().map(p => p.url.endsWith('/about') ? { ...p, text: p.text + ' ' + c.email } : p);
@@ -485,6 +526,18 @@ test('Official contact embeds require a matching, published inquiry form with a 
     return Response.json({form});
   };
   assert.equal(await publishedHubSpotInquiry(html,load),true);
+  const legacy = html.replace("'na2'", "'na1'");
+  const path = `/embed/v3/form/123/${id}/json`;
+  for (const target of [`https://forms-na2.hsforms.com${path}`, `https://forms-na2.hsforms.com${path}?other=1`, `https://unrelated.example${path}`]) {
+    const good = target === `https://forms-na2.hsforms.com${path}`;
+    let requests = 0;
+    const redirected: typeof fetch = async input => {
+      if (++requests === 1) return new Response(null, { status: 302, headers: { location: target } });
+      return load(input);
+    };
+    assert.equal(await publishedHubSpotInquiry(legacy, redirected), good);
+    assert.equal(requests, good ? 2 : 1);
+  }
   form.formFieldGroups[0].fields[1].hidden=true;
   assert.equal(await publishedHubSpotInquiry(html,load),false);
   form.isPublished=false;

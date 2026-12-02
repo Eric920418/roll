@@ -7,7 +7,7 @@ import { publicProspectAddress } from "@/lib/validation/prospect-contact";
 import { providerCompanySchema, type PublicProspect } from "./schema";
 const host = (url: string) => new URL(url).hostname.replace(/^www\./, "");
 const official = (url: string, website: string) => publicWebsite(url) && (host(url) === host(website) || host(url).endsWith(`.${host(website)}`));
-const maxHtmlBytes = 1_048_576;
+const maxHtmlBytes = 2 * 1024 * 1024;
 export function contactPath(url: string) {
   const { pathname, hash } = new URL(url);
   try {
@@ -64,9 +64,19 @@ export async function publishedHubSpotInquiry(html: string, load: typeof fetch =
     const id = script.match(/\bformId\s*:\s*["']([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})["']/i)?.[1];
     const region = script.match(/\bregion\s*:\s*["'](na1|na2|eu1|ap1)["']/)?.[1] || "na1";
     if (!portal || !id) continue;
+    const origins = new Set(["forms.hsforms.com", "forms-na1.hsforms.com", "forms-na2.hsforms.com", "forms-eu1.hsforms.com", "forms-ap1.hsforms.com"]);
     const origin = region === "na1" ? "forms.hsforms.com" : "forms-" + region + ".hsforms.com";
+    const path = `/embed/v3/form/${portal}/${id}/json`;
     try {
-      const response = await load(`https://${origin}/embed/v3/form/${portal}/${id}/json`, { redirect:"error", signal:AbortSignal.timeout(4500) });
+      const options = { redirect: "manual", signal: AbortSignal.timeout(4500) } as const;
+      let response = await load(`https://${origin}${path}`, options);
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get("location");
+        if (!location) return false;
+        const target = new URL(location, `https://${origin}${path}`);
+        if (!origins.has(target.hostname) || target.origin !== `https://${target.hostname}` || target.href !== `${target.origin}${path}`) return false;
+        response = await load(target.href, options);
+      }
       if (!response.ok || !response.headers.get("content-type")?.includes("application/json")) return false;
       const {form} = await response.json();
       if (String(form?.portalId) !== portal || form?.guid !== id || form.isPublished !== true || !Array.isArray(form.formFieldGroups)) return false;
