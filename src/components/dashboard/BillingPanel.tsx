@@ -99,7 +99,7 @@ export default function BillingPanel({
     if (busy) return;
     const applies = couponPlans(couponText).includes(plan);
     const discount = applies ? coupon?.quotes.find(quote => quote.plan === plan && quote.interval === interval) : undefined;
-    if (applies && couponText.trim() && !coupon) { setError(zh ? "請先套用或移除折扣碼，不會直接按原價付款。" : "Apply or remove the discount code before checkout."); return; }
+    if (applies && couponText.trim() && !discount) { setError(zh ? "請先套用或移除折扣碼，不會直接按原價付款。" : "Apply or remove the discount code before checkout."); return; }
     setError("");
     const busyKey = `${plan}:${interval}`;
     const key = `${busyKey}:${discount ? coupon?.code : ""}`;
@@ -345,7 +345,7 @@ export default function BillingPanel({
                   type="button"
                   data-testid={`subscribe-${plan}`}
                   onClick={() => subscribe(plan)}
-                  disabled={busy !== null || isCurrent || Boolean(couponText.trim() && !coupon && couponPlans(couponText).includes(plan))}
+                  disabled={busy !== null || isCurrent || Boolean(couponText.trim() && !discount && couponPlans(couponText).includes(plan))}
                   className={`mt-5 rounded-xl px-4 py-3 text-sm font-semibold transition-colors disabled:opacity-60 font-[family-name:var(--font-heading)] ${
                     isCurrent
                       ? "border border-dark/15 text-dark/50"

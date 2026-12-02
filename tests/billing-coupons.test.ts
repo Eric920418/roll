@@ -416,14 +416,14 @@ test("Billing sends NOVA regular checkout without the SPARK coupon and preserves
     }
   }
   const rule = { enabled: true, percentOff: 80, startsAt: "2026-11-01T00:00:00.000Z", endsAt: "2099-01-01T00:00:00.000Z", revision: 1, plans: {} }, quote = coupon.couponQuote("NOVA80", "pro", "month", new Date(instant), { NOVA80: rule });
-  for (const locale of ["en", "zh-tw"] as const) for (const applied of [false, true]) for (const plan of ["pro", "business"] as const) {
-    const calls: Array<Record<string, unknown>> = [], redirects: string[] = []; let index = 0;
-    const load = pdfRuntime({ react: { ...React, useState: (value: unknown) => [index++ === 4 && applied ? { code: "NOVA80", quotes: [quote] } : value, () => {}], useRef: () => ({ current: null }) }, "next-intl": { useTranslations: () => (key: string) => key }, "next/navigation": { useRouter: () => ({ refresh() {} }) }, "next/link": { __esModule: true, default: "a" }, "./rewards/RewardsProvider": { useRewards: () => ({ data: null, refresh() {} }) }, "@/lib/analytics": { analyticsFetch: async (_url: string, init: { body: string }) => { calls.push(JSON.parse(init.body)); return Response.json({ data: { approveUrl: "https://www.sandbox.paypal.com/approve" } }); } } }, { crypto: globalThis.crypto, window: { location: { assign: (url: string) => redirects.push(url) } } });
+  for (const locale of ["en", "zh-tw"] as const) for (const applied of [false, true]) for (const plan of ["pro", "business"] as const) for (const code of ["NOVA80", "EVENT80"]) {
+    const calls: Array<Record<string, unknown>> = [], redirects: string[] = [], quotes = [code === "NOVA80" ? quote : coupon.couponQuote("EVENT80", "pro", "month", new Date(instant), { EVENT80: rule })]; let index = 0;
+    const load = pdfRuntime({ react: { ...React, useState: (value: unknown) => [index++ === 4 && applied ? { code, quotes } : value, () => {}], useRef: () => ({ current: null }) }, "next-intl": { useTranslations: () => (key: string) => key }, "next/navigation": { useRouter: () => ({ refresh() {} }) }, "next/link": { __esModule: true, default: "a" }, "./rewards/RewardsProvider": { useRewards: () => ({ data: null, refresh() {} }) }, "@/lib/analytics": { analyticsFetch: async (_url: string, init: { body: string }) => { calls.push(JSON.parse(init.body)); return Response.json({ data: { approveUrl: "https://www.sandbox.paypal.com/approve" } }); } } }, { crypto: globalThis.crypto, window: { location: { assign: (url: string) => redirects.push(url) } } });
     const Panel = load<typeof import("../src/components/dashboard/BillingPanel")>("src/components/dashboard/BillingPanel.tsx").default;
-    const tree = Panel({ locale, prices: { version: 1, catalog: plans.PLAN_CONFIG }, currentPlan: "free", statusLabel: "Free", hasActiveSub: false, initialCouponCode: "NOVA80" }), button = find(tree, "subscribe-" + plan)!;
-    assert.equal(button.props.disabled, plan === "pro" && !applied);
+    const tree = Panel({ locale, prices: { version: 1, catalog: plans.PLAN_CONFIG }, currentPlan: "free", statusLabel: "Free", hasActiveSub: false, initialCouponCode: code }), button = find(tree, "subscribe-" + plan)!;
+    assert.equal(button.props.disabled, plan === "business" && code === "NOVA80" ? false : !applied || plan === "business");
     if (button.props.disabled) continue;
     await button.props.onClick(); assert.equal(calls.length, 1); assert.equal(calls[0].plan, plan); assert.equal(redirects.length, 1);
-    assert.equal(calls[0].couponCode, plan === "pro" ? "NOVA80" : undefined); assert.equal(calls[0].couponRevision, plan === "pro" ? 1 : undefined); assert.equal(calls[0].pricingVersion, 1);
+    assert.equal(calls[0].couponCode, plan === "pro" ? code : undefined); assert.equal(calls[0].couponRevision, plan === "pro" ? 1 : undefined); assert.equal(calls[0].pricingVersion, 1);
   }
 });
