@@ -114,10 +114,7 @@ export default async function NovaLanding({ locale, pricing }: { locale: Locale;
           <li><Image src="/nova/partners/day1.webp" alt="day1 Taipei" width={682} height={373} className={s.partnerDay1} /></li>
           <li><Image src="/nova/partners/second-space.webp" alt="Second Space" width={1500} height={200} /></li>
           <li><Image src="/nova/partners/taiwan-startup-hub.webp" alt="Taiwan Startup Hub 新創基地" width={692} height={331} /></li>
-          <li><span>innopad</span></li>
           <li><Image src="/nova/partners/tdna.webp" alt="Taiwan Digital Nomad Association 台灣數位遊牧者協會" width={281} height={108} /></li>
-          <li><span>HYPE <span className={s.partnerLight}>GVA</span></span></li>
-          <li><span className={s.partnerStockFeel}>股感 <span className={s.partnerLight}>StockFeel</span></span></li>
         </ul>
       </div>
       <div className={`${s.three} ${s.caseStats}`}>{caseStudies.map(c => <article key={c.name}>
