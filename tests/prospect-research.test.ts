@@ -80,6 +80,28 @@ test('An independently discovered company becomes unconfirmed when employer inde
   assert.equal(result.companies[0]?.research?.classification, 'needs_confirmation');
   assert.match(result.companies[0]?.research?.checks.find(check => check.key === 'employees')?.reason || '', /directories disagree/);
 });
+
+test('A live employer page verifies only its own workforce and explicit headquarters with the linked company domain', async () => {
+  const url = 'https://cd.nccu.edu.tw/company/view/912';
+  const headquarters = '總公司位於臺北內湖科技園區';
+  const buyer = company();
+  buyer.countrySource = { url, quote: headquarters };
+  buyer.checks[1].source = buyer.countrySource;
+  buyer.checks[2].source = { url, quote: '20' };
+  const evidence = [...pages(), { website: buyer.website, company: buyer.name, url, text: '20 ' + headquarters }];
+  const employerPage = (employerWebsite: string, introduction: string) =>
+    `<div id="company-metadata"><dl><dt>員工人數：</dt><dd>20</dd><dt>網址：</dt><dd><a href="${employerWebsite}">官網</a></dd></dl></div>` +
+    `<div id="company-introduction">我們開發商務軟體。${introduction}。</div><div id="company-vacancy"></div>`;
+  const verify = (employerWebsite: string, introduction: string) => mod.groundResearch({ companies: [buyer] }, 'TW', criteria, evidence,
+    async page => page === url ? { url, html: employerPage(employerWebsite, introduction) } : read(page));
+  const good = await verify(buyer.website, headquarters);
+  assert.equal(good.companies[0]?.research?.classification, 'qualified');
+  assert.equal((await verify(buyer.website, '客戶的' + headquarters)).rejections.unverified_employer_headquarters, 1);
+  assert.equal((await verify(site(1), headquarters)).rejections.unverified_employee_profile, 1);
+  const overseas = 'We are headquartered in Singapore with a Taiwan office';
+  buyer.countrySource.quote = overseas;
+  assert.equal((await verify(buyer.website, overseas)).rejections.unverified_employer_headquarters, 1);
+});
 test('Directories and social profiles can never become a named buyer website',()=>{
  assert.equal(mod.researchBusinessSite('https://tracxn.com/d/companies/buyer'),false);
  assert.equal(mod.researchBusinessSite('https://findit.sme.gov.tw/en/Startup/abc'),false);
