@@ -7,14 +7,15 @@ import type { ProspectingOrder } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { countryLabel } from "@/lib/member-options";
 import { prospectKey, prospectShortlistSchema, publicWebsite, specialistContactSource, taiwanEvidence } from "@/lib/validation/prospect-schema";
-import { annualReportKey, annualReportProfile, currentEmployerIndex, campusKey, campusProfile, disputedAnnualReport, employeeBounds, employerSourceKey, fintechSpaceKey, fintechSpaceProfile, indexKey, socialInnovationKey, socialInnovationProfile, taiwanEmployerKeys, taiwanJobsKey, taiwanJobsProfile } from "./employer-index";
+import { annualReportKey, annualReportProfile, currentEmployerIndex, campusKey, campusProfile, disputedAnnualReport, employeeBounds, employerSourceKey, fintechSpaceKey, fintechSpaceProfile, indexKey, opposingWorkforceEvidence, socialInnovationKey, socialInnovationProfile, taiwanEmployerKeys, taiwanJobsKey, taiwanJobsProfile } from "./employer-index";
 import { contactPath, readPublicPage, verifyCompany } from "./contact";
 import { researchCriteriaSchema, requiredChecks, researchCheckSchema, extractionSchema, extractedCompanySchema, researchProvider, researchQualified, type ExtractedCompany, type ResearchCriteria } from "./research-contract";
-import { paidResearchCall, saveResearchCheckpoint, researchCheckpoint } from "./research-budget";
+import { paidResearchCall, saveResearchCheckpoint, researchCheckpoint, type ResearchCheckpoint } from "./research-budget";
 import { researchEnabled, researchModel, researchExtractionModel, researchOrderCap } from "./research-config";
 import { ProspectingError, uniqueProspects, type PublicProspect } from "./schema";
 
 const candidatesPerRound = 14;
+const sizeFilteredAssessmentLimit = 7;
 const supplementalWebSlots = 6;
 const sourcesPerCandidate = 5;
 const companyIdentityPath = /(?:^|\/)(?:about|company|contact|legal|privacy|terms?)(?=$|[.\/_-])/i;
@@ -173,6 +174,27 @@ function extracted(raw: unknown) {
   if (!raw || typeof raw !== "object" || !("companies" in raw) || !Array.isArray(raw.companies)) return [];
   return raw.companies.slice(0, 20).flatMap(c => { const p = extractedCompanySchema.safeParse(c); return p.success ? [p.data] : []; });
 }
+const standardSoftwareCategories = /^(?:agenc(?:y|ies)|consultanc(?:y|ies)|accelerators?|media|government(?: agencies)?|large incumbent corporations?|代理商|顧問公司|加速器|媒體|政府機關|大型既有企業)$/i;
+const softwareCompanyTitle = /^(?:(?:we are )?(?:an?|the) (?:[a-z-]+,? ){0,6}software company\b|(?:我們(?:是|為)|一家|一間).{0,24}軟體(?:公司|企業))/i;
+const subscriptionProduct = /\bsubscription plans?\b|\bper month\b|訂閱方案|月費/i;
+const companyAboutPath = /\/(?:about|company)(?:[./_-]|$)/i;
+
+async function confirmSoftwareCategory(
+  website: string, pages: ResearchPage[], product: Awaited<ReturnType<typeof readPublicPage>>,
+  exclusions: string, read: typeof readPublicPage,
+) {
+  const categories = exclusions.split(/[,，、;；]|\s+and\s+|以及|與/i).map(token => token.trim()).filter(Boolean);
+  if (!categories.length || categories.some(category => !standardSoftwareCategories.test(category))) return null;
+  if (!product || !subscriptionProduct.test(plainResearchText(product.html))) return null;
+  const about = pages.find(page => page.website === website && official(page.url, website) && companyAboutPath.test(new URL(page.url).pathname));
+  if (!about) return null;
+  const verified = await read(about.url, website);
+  if (!verified) return null;
+  const quote = plainResearchText(verified.html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || "");
+  if (!softwareCompanyTitle.test(quote) || quote.length > 500 ||
+      /\bagenc(?:y|ies)\b|\bconsultanc(?:y|ies)\b|代理商|顧問公司/i.test(quote)) return null;
+  return { url: about.url, quote };
+}
 // All extracted evidence is checked against the independently fetched official page.
 export async function groundResearch(raw: unknown, country: string, criteria: ResearchCriteria, pages: ResearchPage[], read = readPublicPage, description = "") {
   const checked: PublicProspect[] = [], rejections: Record<string, number> = {};
@@ -255,9 +277,9 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
       const countryQuote = c.countrySource.quote;
       const aliases = [c.name.split(/[（(]/)[0], ...[...c.name.matchAll(/[（(]([^）)]+)[）)]/g)].map(m=>m[1]), c.name.match(/^[A-Za-z][A-Za-z0-9-]{3,}\b/)?.[0] || ""].map(prospectKey).filter(v => v.length >= 3 && !/^(?:taiwan|taipei|company|software|logistics|group|holding)$/.test(v));
       const home = await cachedRead(c.website, c.website);
-      const indexedIdentity = indexedEmployers.some(entry => host(entry.website) === host(c.website) &&
+      const indexedEmployer = indexedEmployers.find(entry => host(entry.website) === host(c.website) &&
         pages.some(page => page.website === c.website && page.url === entry.url));
-      const identityPages = [home, ...(indexedIdentity ? [...officialPages.values()].filter(page => page && companyIdentityPath.test(new URL(page.url).pathname)) : [])];
+      const identityPages = [home, ...(indexedEmployer ? [...officialPages.values()].filter(page => page && companyIdentityPath.test(new URL(page.url).pathname)) : [])];
       const brands = identityPages.filter(page => page !== null).map(page => {
         const headings = [...page.html.matchAll(/<(title|h1|footer)\b[^>]*>([\s\S]*?)<\/\1>/gi)].map(([, , value]) => value);
         return prospectKey(plainResearchText(headings.join(" ")));
@@ -275,6 +297,7 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
       if (!streetAddress && !/office|headquarter|based|address|located|operat|公司|地址|總部|辦公|據點|所在地|市.{0,50}(?:路|街|號)/i.test(countryQuote)) return reject("unproven_location");
       if (checks.length !== keys.length || new Set(checks.map(k => k.key)).size !== keys.length || keys.some(k => !checks.some(v => v.key === k))) return reject("incomplete_criteria");
       const employees = checks.find(k => k.key === "employees");
+      const contrarySize = employees && country === "TW" && opposingWorkforceEvidence(host(c.website), criteria.employeeMin, criteria.employeeMax);
       if (employees) {
         const quote = normal(employees.source?.quote || "");
         const field = employees.source && observed.has(employees.source.url) ? employeeBounds(quote) : null;
@@ -300,9 +323,29 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
           employees.status = "unknown";
           employees.reason = "雇主名錄的員工規模有出入 / Employer directories disagree on workforce size";
         }
+        if (employees.status !== "fail" && contrarySize) {
+          employees.status = "unknown";
+          employees.reason = "另一份企業公開資料的員工範圍超出指定條件 / Another published employer range extends outside the target";
+          employees.source = { url: contrarySize.url, quote: contrarySize.quote };
+          observed.set(contrarySize.url, contrarySize.observedAt);
+          refs.push(employees.source);
+        }
       }
       if (checks.some(k => k.status === "fail")) return reject("outside_criteria");
       if (checks.some(k => (k.key === "industry" || k.key === "market") && (k.status !== "pass" || !k.source))) return reject("unproven_core_fit");
+      const exclusions = checks.find(k => k.key === "exclusions");
+      const industry = checks.find(k => k.key === "industry");
+      if (country === "TW" && exclusions?.status === "unknown" && employees?.status === "pass" &&
+          (c.employeeRange?.max ?? Infinity) <= 50 && indexedEmployer?.name.endsWith("有限公司") &&
+          /\bsaas\b|雲端軟體|軟體即服務/i.test(criteria.industry) && industry?.source) {
+        const confirmed = await confirmSoftwareCategory(c.website, pages, officialPages.get(industry.source.url) ?? null, criteria.exclusions, cachedRead);
+        if (confirmed) {
+          exclusions.status = "pass";
+          exclusions.reason = "企業自述為軟體公司，產品頁列出訂閱方案 / The company identifies as a software vendor and publishes its product subscription plans";
+          exclusions.source = confirmed;
+          refs.push(confirmed);
+        }
+      }
       for (const k of checks) if (k.status === "pass" && !k.source) { k.status = "unknown"; k.reason = "缺少來源 / Source missing"; }
       if (criteria.region) {
         const aliases: Record<string,string[]> = { taipei: ["taipei","台北","臺北"], taichung:["taichung","台中","臺中"], hsinchu:["hsinchu","新竹"], kaohsiung:["kaohsiung","高雄"], tainan:["tainan","台南","臺南"] };
@@ -455,7 +498,7 @@ export async function researchTick(order: ProspectingOrder, token: string) {
   const priorPages = (cp.pages1 || []) as ResearchPage[];
   const useProfiles = order.country === "TW" && (criteria.employeeMin !== null || criteria.employeeMax !== null);
   const sizeFilteredSaas = useProfiles && /saas|雲端軟體|軟體即服務/i.test(criteria.industry);
-  const assessmentLimit = sizeFilteredSaas ? 7 : 5;
+  const assessmentLimit = sizeFilteredSaas ? sizeFilteredAssessmentLimit : 5;
   const mixedDiscovery = round === 2 && sizeFilteredSaas;
   const previouslyChecked = new Set(mixedDiscovery ? priorPages.map(p => host(p.website)) : []);
   const delivered = new Set(accepted.filter(researchQualified).map(c => host(c.website)));
@@ -493,7 +536,9 @@ export async function researchTick(order: ProspectingOrder, token: string) {
         const foreignBranch = /taiwan[- ]based|台灣新創|臺灣新創|headquartered/i.test(order.description) && foreignEmployerName.test(e.name);
         return bounds && bounds.min >= (criteria.employeeMin ?? 0) && bounds.max <= (criteria.employeeMax ?? Infinity) &&
           !foreignBranch && !employerCategoryExcluded(e.name, criteria.industry, criteria.exclusions) &&
-          researchBusinessSite(e.website) && !sizeConflicts.has(domain) && !previous.has(domain) && !excluded.some(d => domain.endsWith("." + d));
+          researchBusinessSite(e.website) && !sizeConflicts.has(domain) &&
+          !opposingWorkforceEvidence(domain, criteria.employeeMin, criteria.employeeMax) &&
+          !previous.has(domain) && !excluded.some(d => domain.endsWith("." + d));
       });
       const ranked = included.sort((a, b) => Number(b.softwareProduct === true) - Number(a.softwareProduct === true) ||
         Number(!!b.sourceUpdatedAt) - Number(!!a.sourceUpdatedAt));
@@ -589,7 +634,8 @@ Avoid making the first search so restrictive that it requires the exact employee
         const bounds = employeeBounds(quote);
         if (!bounds || bounds.min < (criteria.employeeMin ?? 0) || bounds.max > (criteria.employeeMax ?? Infinity)) continue;
         const domain = host(website);
-        if (disputes.has(domain) || seenDomains.has(domain) || excluded.some(d => domain === d || domain.endsWith("." + d))) continue;
+        if (disputes.has(domain) || opposingWorkforceEvidence(domain, criteria.employeeMin, criteria.employeeMax) ||
+            seenDomains.has(domain) || excluded.some(d => domain === d || domain.endsWith("." + d))) continue;
         seenDomains.add(domain);
         available.set(url, { name, url, website, quote });
       }
@@ -662,7 +708,29 @@ Avoid making the first search so restrictive that it requires the exact employee
 }
 export async function recheckResearch(order: ProspectingOrder) {
   const result = order.providerResult as { raw?: ExtractedCompany[]; pages?: ResearchPage[] };
-  const checked = await groundResearch({ companies: result.raw || [] }, order.country, researchCriteriaSchema.parse((order.audienceRequest as { criteria: unknown }).criteria), result.pages || [], readPublicPage, order.description);
+  const criteria = researchCriteriaSchema.parse((order.audienceRequest as { criteria: unknown }).criteria);
+  const raw = result.raw || [];
+  const companies = [...raw];
+  if (order.country === "TW" && (criteria.employeeMin !== null || criteria.employeeMax !== null) && /\bsaas\b|雲端軟體|軟體即服務/i.test(criteria.industry)) {
+    // Older orders could omit eligible compact directory quotes while saving
+    // the full assessment. Reuse only that order's metered assessment and pages.
+    const row = await prisma.prospectingResearchSpend.findUnique({
+      where: { orderId: order.id }, select: { state: true, checkpoint: true },
+    });
+    const checkpoint = row?.state === "settled" ? row.checkpoint as ResearchCheckpoint : null;
+    const domains = new Set(raw.map(company => host(company.website)));
+    for (const stage of ["extract1", "extract2"]) {
+      const assessment = toolInput(checkpoint?.calls?.[stage]?.content || [], "assess_buyers");
+      for (const company of extracted(assessment).slice(0, sizeFilteredAssessmentLimit)) {
+        const source = company.checks.find(check => check.key === "employees")?.source;
+        const domain = host(company.website);
+        if (!source || source.quote.length >= 3 || !socialInnovationProfile(source.url) || domains.has(domain)) continue;
+        domains.add(domain);
+        companies.push(company);
+      }
+    }
+  }
+  const checked = await groundResearch({ companies }, order.country, criteria, result.pages || [], readPublicPage, order.description);
   checked.companies = uniqueProspects(checked.companies.sort((a, b) => Number(researchQualified(b)) - Number(researchQualified(a))), []);
   return checked;
 }

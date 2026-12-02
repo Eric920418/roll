@@ -566,6 +566,72 @@ test('Reviewed social innovation facts expire without another dated review', () 
   assert.equal(currentEmployerIndex({ ...snapshot, entries: [{ ...row, url: url + '#unrelated' }] }, asOf), null);
 });
 
+test('Free recheck restores compact employee evidence from the same assessment and withholds disputed sizes', async () => {
+  const exclusions = 'Agencies, consultancies, accelerators, media, government and large incumbent corporations';
+  const numbered = (n: number, website = site(n)) => {
+    const c = company(n);
+    const onSite = (url: string) => url.replace(site(n), website);
+    c.website = website;
+    c.countrySource.url = onSite(c.countrySource.url);
+    c.contactUrl = onSite(c.contactUrl!);
+    for (const check of c.checks) check.source!.url = onSite(check.source!.url);
+    c.checks.push({ ...c.checks[0], key: 'exclusions' });
+    return c;
+  };
+  const saved = [numbered(0), numbered(1), numbered(2), numbered(3, 'https://www.bqool.com'), numbered(4, 'https://inraytek.com')];
+  const restored = [numbered(5), numbered(6)];
+  const directory = restored.map((c, i) => ({
+    name: c.name + '股份有限公司', website: c.website, quote: i ? '10' : '30',
+    url: `https://startup.sme.gov.tw/sitaiwan/Home/Org?Fid=${500 + i}`, sourceUpdatedAt: new Date().toISOString().slice(0, 10),
+  }));
+  restored.forEach((c, i) => {
+    c.employeeRange = { min: Number(directory[i].quote), max: Number(directory[i].quote) };
+    c.checks[2].source = { url: directory[i].url, quote: directory[i].quote };
+  });
+  restored[1].checks[3] = { key: 'exclusions', status: 'unknown', reason: 'Public sector customers', source: null };
+  restored[1].checks[0].source!.url = site(6) + '/products';
+  const roster = [...saved, ...restored];
+  const evidence = [
+    ...roster.flatMap((c, i) => pages(i).map(p => ({ ...p, website: c.website, url:p.url.replace(site(i), c.website) }))),
+    ...directory.map(row => ({ company: row.name, website: row.website, url: row.url, text: row.quote })),
+    { company: name(6), website: site(6), url: site(6) + '/products', text: 'Subscription plans' },
+  ];
+  const realContact = runtime()<typeof import('../src/lib/prospecting/contact')>('src/lib/prospecting/contact.ts');
+  const research = runtime({
+    '@/lib/prisma': { prisma: {
+      setting: { findUnique: async ({ where }: { where: { key: string } }) => where.key.includes('social-innovation')
+        ? { value: { checkedAt: new Date().toISOString(), entries: directory } } : null },
+      prospectingResearchSpend: { findUnique: async ({ where }: { where: { orderId: string } }) => {
+        assert.equal(where.orderId, 'same-order');
+        return { state: 'settled', checkpoint: { calls: { extract1: { content: [
+          { type: 'tool_use', name: 'assess_buyers', input: { companies: roster } },
+        ] } } } };
+      } },
+    } },
+    './contact': { ...realContact, readPublicPage: async (url: string) => {
+      assert(!url.startsWith('https://startup.sme.gov.tw/'));
+      const n = roster.findIndex(c => url.startsWith(c.website));
+      if (n === -1) return null;
+      let body = html(n);
+      if (n === 6 && url.endsWith('/about')) body = body.replace(`<h1>${name(n)}</h1>`, `<title>${name(n)}</title><h1>An independent software company based in Taiwan</h1>`);
+      if (n === 6 && url.endsWith('/products')) body += '<p>Subscription plans for organizations.</p>';
+      return { url, html: body };
+    } },
+  })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+  const order = { id: 'same-order', country: 'TW', description: 'Taiwan-based B2B SaaS startups',
+    audienceRequest: { criteria: { ...criteria, exclusions } }, providerResult: { raw: saved, pages: evidence },
+  } as unknown as ProspectingOrder;
+  const result = await research.recheckResearch(order);
+  assert.deepEqual(Array.from(result.companies.slice(0, 5), c => c.name), [0, 1, 2, 5, 6].map(name));
+  assert(result.companies.slice(0, 5).every(c => c.research?.classification === 'qualified' && c.contact.kind === 'page'));
+  assert(result.companies.slice(5).every(c => c.research?.classification === 'needs_confirmation'));
+  assert.match(result.companies[5].research?.checks[2]?.source?.url || '', /cake\.me/);
+  const custom = await research.recheckResearch({
+    ...order, audienceRequest: { criteria: { ...criteria, exclusions: exclusions + ', teams with government clients' } },
+  });
+  assert.equal(custom.companies.find(c => c.name === name(6))?.research?.classification, 'needs_confirmation');
+});
+
 test('Official contact embeds require a matching, published inquiry form with a visible message field', async () => {
   const { publishedHubSpotInquiry } = runtime()<typeof import('../src/lib/prospecting/contact')>('src/lib/prospecting/contact.ts');
   const id = '01234567-abcd-abcd-abcd-0123456789ab';

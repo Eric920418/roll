@@ -21,6 +21,18 @@ export function disputedAnnualReport(entry: { url: string; sourceUpdatedAt?: str
   const issuer = annualReportIssuer(entry.url);
   return Boolean(issuer && issuer.conflictObservedOn && entry.sourceUpdatedAt && entry.sourceUpdatedAt <= issuer.conflictObservedOn);
 }
+// Employer-published counterevidence reviewed against the same legal company.
+// Keep it until newer evidence resolves the discrepancy, even if a directory is reindexed.
+const reviewedWorkforce = [
+  { domains: ["bqool.com", "bqool.com.tw"], url: "https://www.cake.me/companies/bqool.com/team?locale=ja", quote: "51～200人", observedAt: "2026-12-03T00:36:00+08:00" },
+  { domains: ["inraytek.com"], url: "https://www.cake.me/companies/inraytek?locale=en", quote: "1 ~ 10", observedAt: "2026-12-03T00:36:00+08:00" },
+];
+export function opposingWorkforceEvidence(domain: string, employeeMin: number | null, employeeMax: number | null) {
+  const report = reviewedWorkforce.find(row => row.domains.includes(domain));
+  if (!report) return null;
+  const size = employeeBounds(report.quote.normalize("NFKC"));
+  return size && (size.min < (employeeMin ?? 0) || size.max > (employeeMax ?? Infinity)) ? report : null;
+}
 export const employerIndex = z.object({
   checkedAt: z.iso.datetime(),
   entries: z.array(z.object({

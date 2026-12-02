@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { publicWebsite } from "@/lib/validation/prospect-schema";
-import { campusProfile, employeeBounds } from "./employer-index";
+import { campusProfile, employeeBounds, socialInnovationProfile } from "./employer-index";
 export const researchProvider = "anthropic_research" as const;
 export const researchCriteriaSchema = z.object({
   version: z.literal(1), offering: z.string().trim().min(3).max(600), industry: z.string().trim().min(2).max(300),
@@ -10,8 +10,8 @@ export const researchCriteriaSchema = z.object({
 export type ResearchCriteria = z.infer<typeof researchCriteriaSchema>;
 const source = z.object({ url: z.string().max(2000).refine(publicWebsite), quote: z.string().trim().min(3).max(500) }).strict();
 const checkSource = source.extend({ quote: z.string().trim().min(1).max(500) }).refine(
-  ({ url, quote }) => quote.length >= 3 || (campusProfile(url) && employeeBounds(quote) !== null),
-  { path: ["quote"], message: "Use a substantive quote or the exact NCCU employee field" },
+  ({ url, quote }) => quote.length >= 3 || ((campusProfile(url) || socialInnovationProfile(url)) && employeeBounds(quote) !== null),
+  { path: ["quote"], message: "Use a substantive quote or the exact employee field from an approved directory" },
 );
 export const researchCheckSchema = z.object({ key: z.enum(["industry", "market", "employees", "exclusions", "additional"]), status: z.enum(["pass", "unknown", "fail"]), reason: z.string().trim().min(1).max(500), source: checkSource.nullable() }).strict();
 export const researchDetailSchema = z.object({ classification: z.enum(["qualified", "needs_confirmation"]), checks: researchCheckSchema.array().max(5), opening: z.string().max(800), question: z.string().max(500), draft: z.string().max(2000) });
