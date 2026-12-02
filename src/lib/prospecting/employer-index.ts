@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { publicWebsite } from "@/lib/validation/prospect-schema";
+import annualReportSources from "./annual-report-sources.json";
 
 export const indexKey = "prospecting.public-employer-index.v1";
 export const taiwanJobsKey = "prospecting.taiwanjobs-employer-index.v1";
@@ -8,13 +9,23 @@ export const campusKey = "prospecting.nccu-employer-index.v1";
 export const campusProfile = (url: string) => /^https:\/\/cd\.nccu\.edu\.tw\/company\/view\/[1-9]\d{0,9}$/.test(url);
 export const fintechSpaceKey = "prospecting.fintechspace-employer-index.v1";
 export const fintechSpaceProfile = (url: string) => /^https:\/\/www\.fintechspace\.com\.tw\/zh-hant\/fintech_team\/[\w%.-]+\/$/.test(url);
-export const taiwanEmployerKeys = [campusKey, taiwanJobsKey, fintechSpaceKey] as const;
-export const employerSourceKey = (url: string) => campusProfile(url) ? campusKey : taiwanJobsProfile(url) ? taiwanJobsKey : fintechSpaceProfile(url) ? fintechSpaceKey : indexKey;
+export const annualReportKey = "prospecting.annual-report-employer-index.v1";
+export const socialInnovationKey = "prospecting.social-innovation-employer-index.v1";
+export const socialInnovationProfile = (url: string) => /^https:\/\/startup\.sme\.gov\.tw\/sitaiwan\/Home\/Org\?Fid=[1-9]\d{0,9}$/.test(url);
+const annualReportIssuer = (url: string) => /^https:\/\/[^?#]+\.pdf#page=[1-9]\d{0,2}$/.test(url) && annualReportSources.find(source => url.startsWith(source.reportDirectory));
+export const annualReportProfile = (url: string) => Boolean(annualReportIssuer(url));
+export const taiwanEmployerKeys = [campusKey, taiwanJobsKey, fintechSpaceKey, annualReportKey, socialInnovationKey] as const;
+export const employerSourceKey = (url: string) => campusProfile(url) ? campusKey : taiwanJobsProfile(url) ? taiwanJobsKey : fintechSpaceProfile(url) ? fintechSpaceKey
+  : annualReportProfile(url) ? annualReportKey : socialInnovationProfile(url) ? socialInnovationKey : indexKey;
+export function disputedAnnualReport(entry: { url: string; sourceUpdatedAt?: string }) {
+  const issuer = annualReportIssuer(entry.url);
+  return Boolean(issuer && issuer.conflictObservedOn && entry.sourceUpdatedAt && entry.sourceUpdatedAt <= issuer.conflictObservedOn);
+}
 export const employerIndex = z.object({
   checkedAt: z.iso.datetime(),
   entries: z.array(z.object({
     name: z.string().min(1).max(200),
-    url: z.url().max(500).refine(url => campusProfile(url) || taiwanJobsProfile(url) || fintechSpaceProfile(url) || /^https:\/\/www\.yourator\.co\/companies\/[\w%.-]+$/.test(url)),
+    url: z.url().max(500).refine(url => campusProfile(url) || taiwanJobsProfile(url) || fintechSpaceProfile(url) || annualReportProfile(url) || socialInnovationProfile(url) || /^https:\/\/www\.yourator\.co\/companies\/[\w%.-]+$/.test(url)),
     softwareProduct: z.boolean().optional(),
     sourceUpdatedAt: z.iso.date().optional(),
     website: z.url().max(500).refine(publicWebsite),
@@ -27,13 +38,19 @@ export function currentEmployerIndex(raw: unknown, now = Date.now()) {
   const key = employerSourceKey(parsed.data.entries[0].url);
   for (const row of parsed.data.entries) {
     if (employerSourceKey(row.url) !== key) return null;
-    if (key !== campusKey && !/(?:人|employees?|people)$/i.test(row.quote)) return null;
+    if (key !== campusKey && key !== socialInnovationKey && !/(?:人|employees?|people)$/i.test(row.quote)) return null;
     const bounds = employeeBounds(row.quote);
     if (!bounds || bounds.max < bounds.min) return null;
+    if (key === annualReportKey) {
+      const issuer = annualReportIssuer(row.url);
+      if (!issuer || issuer.website !== row.website || issuer.name !== row.name || bounds.min !== bounds.max) return null;
+    }
+    if (key === socialInnovationKey && (!row.sourceUpdatedAt || !/^[1-9]\d{0,6}$/.test(row.quote))) return null;
   }
   const age = now - Date.parse(parsed.data.checkedAt);
-  if (age < 0 || age > 72 * 3600000) return null;
-  if (key !== fintechSpaceKey) return parsed.data;
+  const maximumAgeHours = key === socialInnovationKey ? 30 * 24 : 72;
+  if (age < 0 || age > maximumAgeHours * 3600000) return null;
+  if (key !== fintechSpaceKey && key !== annualReportKey && key !== socialInnovationKey) return parsed.data;
   const entries = parsed.data.entries.filter(row => {
     const publishedAge = now - Date.parse(`${row.sourceUpdatedAt}T00:00:00+08:00`);
     return publishedAge >= 0 && publishedAge < 366 * 86400000;

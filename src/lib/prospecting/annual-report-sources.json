@@ -1,0 +1,17 @@
+[
+  {
+    "name": "極風雲創股份有限公司",
+    "website": "https://www.twister5.com.tw",
+    "listing": "https://www.twister5.com.tw/shareholder-services/",
+    "reportDirectory": "https://assets.twister5.com.tw/live/assets/",
+    "yearInFilename": true,
+    "conflictObservedOn": "2026-12-03"
+  },
+  {
+    "name": "藍新資訊股份有限公司",
+    "website": "https://www.newebinfo.com.tw",
+    "listing": "https://www.newebinfo.com.tw/shareholder_tw.php?id=2520",
+    "reportDirectory": "https://www.newebinfo.com.tw/_i/assets/file/shareholder/",
+    "yearInFilename": false
+  }
+]

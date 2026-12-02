@@ -14,7 +14,7 @@ ORIGIN = "https://www.fintechspace.com.tw"
 DIRECTORY = ORIGIN + "/zh-hant/accelerator-programme-team/"
 PROFILE = re.compile(re.escape(ORIGIN) + r"/zh-hant/fintech_team/[\w%.-]+/", re.ASCII)
 PRODUCT = re.compile(
-    r"\b(?:SaaS|API|SDK|eKYC)\b|軟體即服務|雲端(?:軟體|工具|平台|系統|方案|財務|記帳)|訂閱制|軟體平台|管理系統|管理工具|電子簽名|對話式商務|行銷模組|software platform",
+    r"\b(?:SaaS|API|SDK|eKYC)\b|軟體即服務|雲端(?:軟體|工具|平台|系統|方案|財務|記帳)|訂閱制|軟體平台|管理系統|管理工具|電子(?:簽名|簽署|簽核|印信)|遠距簽署|對話式商務|行銷模組|software platform",
     re.I,
 )
 

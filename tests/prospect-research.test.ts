@@ -456,7 +456,7 @@ test('TaiwanJobs headcounts bind to the exact employer profile, linked domain, f
   const url = 'https://job.taiwanjobs.gov.tw/Internet/jobwanted/company_desc2.aspx?EMPLOYER_ID=123';
   const checkedAt = new Date().toISOString();
   const row = { name: name(0), website: site(0), url, quote: '20 人' };
-  const { currentEmployerIndex, taiwanJobsKey, campusKey, fintechSpaceKey } = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
+  const { currentEmployerIndex, taiwanJobsKey, campusKey, fintechSpaceKey, annualReportKey, socialInnovationKey } = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
   const data = { checkedAt, entries: [row] };
   assert.ok(currentEmployerIndex(data));
   assert.equal(currentEmployerIndex({ ...data, entries: [row, { ...row, url: 'https://www.yourator.co/companies/x' }] }), null);
@@ -464,7 +464,7 @@ test('TaiwanJobs headcounts bind to the exact employer profile, linked domain, f
   assert.equal(mod.researchBusinessSite(url), false);
   assert.equal(mod.researchPool([], [url, url + '4'], []).length, 2);
   const source = runtime({ '@/lib/prisma': { prisma: { setting: { findUnique: async ({where}: {where:{key:string}}) => {
-    if (where.key === campusKey || where.key === fintechSpaceKey) return null;
+    if ([campusKey, fintechSpaceKey, annualReportKey, socialInnovationKey].some(key => key === where.key)) return null;
     assert.equal(where.key, taiwanJobsKey);
     return { value: data };
   } } } } })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
@@ -514,6 +514,56 @@ test('SaaS evidence in the middle of a long product page survives both input lim
   const limited = mod.researchExcerpt(mod.researchExcerpt(full,9000),1200);
   assert.ok(limited.includes(quote));
   assert.ok(limited.length <= 1200);
+});
+
+test('Annual-report workforce evidence requires a fresh dated headcount from the registered issuer', async () => {
+  const { annualReportKey, disputedAnnualReport, currentEmployerIndex } = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
+  const issuer = '極風雲創股份有限公司';
+  const website = 'https://www.twister5.com.tw';
+  const url = 'https://assets.twister5.com.tw/live/assets/annual-report.pdf#page=72';
+  const snapshot = { checkedAt: new Date().toISOString(), entries: [{ name: issuer, website, url, quote: '44 人', sourceUpdatedAt: new Date(Date.now() - 180 * 86400000).toISOString().slice(0, 10) }] };
+  const entry = snapshot.entries[0];
+  assert.ok(currentEmployerIndex(snapshot));
+  for (const wrong of [{ website: site(0) }, { name: '無關企業股份有限公司' }, { quote: '40-50 人' }, { sourceUpdatedAt: '2020-05-25' }, { url: url.replace('#page=72', '') }]) {
+    assert.equal(currentEmployerIndex({ ...snapshot, entries: [{ ...entry, ...wrong }] }), null);
+  }
+  const source = runtime({'@/lib/prisma':{prisma:{setting:{findUnique:async ({ where }: {where:{key:string}}) => where.key === annualReportKey ? { value: snapshot } : null}}}})
+    <typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+  const build = (domain: string) => {
+    const c = company();
+    c.name = issuer;
+    c.website = domain;
+    c.countrySource.url = domain + '/about';
+    c.contactUrl = domain + '/contact';
+    c.checks[0].source!.url = c.countrySource.url;
+    c.checks[1].source!.url = c.countrySource.url;
+    c.checks[2].source = { url, quote: entry.quote };
+    c.employeeRange = { min: 44, max: 44 };
+    const officialHtml = html(0).replaceAll(name(0), issuer);
+    const evidence = [c.countrySource.url, c.contactUrl, url].map(url => ({ url, website: domain, company: issuer, text: url === entry.url ? entry.quote : officialHtml }));
+    return source.groundResearch({ companies: [c] }, 'TW', criteria, evidence, async requested => {
+      assert.notEqual(requested, url);
+      return { url: requested, html: officialHtml };
+    });
+  };
+  const result = await build(website);
+  assert.equal(result.companies[0]?.research?.classification, disputedAnnualReport(entry) ? 'needs_confirmation' : 'qualified');
+  assert.match(result.companies[0]?.research?.checks.find(check => check.key === 'employees')?.reason || '', /公司年報，員工數截至|員工規模有出入/);
+  assert.equal((await build(site(0))).rejections.unverified_employee_profile, 1);
+});
+
+test('Reviewed social innovation facts expire without another dated review', () => {
+  const { socialInnovationKey, employerSourceKey, currentEmployerIndex } = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
+  const url = 'https://startup.sme.gov.tw/sitaiwan/Home/Org?Fid=1111';
+  const asOf = Date.parse('2026-12-03T12:00:00Z');
+  const row = { name: name(0), website: site(0), url, quote: '20', sourceUpdatedAt: '2026-11-01' };
+  const snapshot = { checkedAt: '2026-12-01T12:00:00Z', entries: [row] };
+  assert.equal(employerSourceKey(url), socialInnovationKey);
+  assert.equal(mod.researchBusinessSite(url), false);
+  assert.ok(currentEmployerIndex(snapshot, asOf));
+  assert.equal(currentEmployerIndex(snapshot, asOf + 29 * 86400000), null);
+  assert.equal(currentEmployerIndex({ ...snapshot, entries: [{ ...row, sourceUpdatedAt: '2025-05-01' }] }, asOf), null);
+  assert.equal(currentEmployerIndex({ ...snapshot, entries: [{ ...row, url: url + '#unrelated' }] }, asOf), null);
 });
 
 test('Official contact embeds require a matching, published inquiry form with a visible message field', async () => {

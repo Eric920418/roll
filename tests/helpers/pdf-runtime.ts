@@ -19,6 +19,8 @@ export function pdfRuntime(mocks: Record<string, unknown>, globals: Record<strin
                     return mocks[id];
                 if (id.startsWith('@/') || id.startsWith('.')) {
                     const base = id.startsWith('@/') ? resolve(root, 'src', id.slice(2)) : resolve(dirname(full), id);
+                    if (base.endsWith('.json') && existsSync(base))
+                        return JSON.parse(readFileSync(base, 'utf8'));
                     const target = [base, base + '.ts', base + '.tsx'].find(p => existsSync(p) && /\.tsx?$/.test(p));
                     if (target)
                         return load(target);
