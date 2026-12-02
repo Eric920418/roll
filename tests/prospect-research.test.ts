@@ -455,9 +455,43 @@ test('A current registered office is verified only for the exact legal name and 
   const evidence = [...pages(), { company: employer.name, website: site(0), url: employer.url, text: employer.quote },
     { company: employer.name, website: site(0), url: registry!.url, text: address }];
   assert.equal((await research.groundResearch({ companies: [candidate] }, 'TW', criteria, evidence, read)).companies[0]?.research?.classification, 'qualified');
+  const branded = async (url: string) => ({ url, html: html(0).replace(name(0), 'Product brand') });
+  assert.equal((await research.groundResearch({ companies: [{ ...candidate, name: employer.name }] }, 'TW', criteria, evidence, branded)).companies[0]?.research?.classification, 'qualified');
+  assert.equal((await research.groundResearch({ companies: [{ ...candidate, name: '不同公司股份有限公司' }] }, 'TW', criteria, evidence, branded)).rejections.unproven_company_identity, 1);
   row.Company_Name = '名稱不同股份有限公司';
   assert.equal((await research.groundResearch({ companies: [candidate] }, 'TW', criteria, evidence, read)).rejections.unverified_registered_office, 1);
   assert.equal((await research.groundResearch({ companies: [candidate] }, 'TW', criteria, evidence.filter(page => page.url !== employer.url), read)).rejections.untrusted_source, 1);
+});
+
+test('An unsupported exclusion quote requires retrievable first-party proof from the verified software operator', async () => {
+  const candidate = { ...company(), name: '星圖科技股份有限公司' };
+  const pricing = candidate.website + '/pricing';
+  const terms = candidate.website + '/terms';
+  const unsupported = { url: pricing, quote: 'Enterprise 最適合' };
+  candidate.checks.push({ key: 'exclusions', status: 'pass', reason: 'A software product company', source: unsupported });
+  const employer = { name: candidate.name, url: 'https://cd.nccu.edu.tw/company/view/345', website: candidate.website, quote: '20' };
+  const evidence = [...pages(), ...[pricing, terms, employer.url].map(url => ({ company: candidate.name, website: candidate.website, url, text: '' }))];
+  const exclusions = 'Agencies, consultancies, accelerators, media, government and large incumbent corporations';
+  const termsQuote = '星圖軟體是由「星圖科技股份有限公司」（以下簡稱「星圖」）提供。';
+  const research = runtime({ '@/lib/prisma': { prisma: { setting: {
+    findUnique: async () => ({ value: { checkedAt: new Date().toISOString(), entries: [employer] } }),
+  } } } })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+  const siteRead = (operator = termsQuote, plan = 'NT$ 599 / 月') => async (url: string) => ({
+    url, html: html(0).replace(name(0), candidate.name) + (url === pricing ? '<p>' + plan + '</p>' : url === terms ? '<p>' + operator + '</p>' : ''),
+  });
+  const verified = await research.groundResearch({ companies: [candidate] }, 'TW', { ...criteria, exclusions }, evidence, siteRead());
+  assert.equal(verified.companies[0]?.research?.classification, 'qualified');
+  assert.equal(verified.companies[0]?.research?.checks.at(-1)?.source?.url, terms);
+  assert(verified.companies[0]?.evidence.some(ref => ref.criterion === termsQuote));
+  assert(!verified.companies[0]?.evidence.some(ref => ref.criterion === unsupported.quote));
+  for (const [rule, mock] of [
+    [exclusions, siteRead(termsQuote.replace(candidate.name, '合作廠商有限公司'))],
+    [exclusions, siteRead(termsQuote, '一次性專案報價')],
+    [exclusions + ', teams with government clients', siteRead()],
+  ] as const) {
+    const result = await research.groundResearch({ companies: [candidate] }, 'TW', { ...criteria, exclusions: rule }, evidence, mock);
+    assert.equal(result.rejections.unverified_quote, 1);
+  }
 });
 
 test('A public business email is verified on the official page that actually published it', async () => {

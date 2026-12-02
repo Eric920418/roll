@@ -176,24 +176,41 @@ function extracted(raw: unknown) {
 }
 const standardSoftwareCategories = /^(?:agenc(?:y|ies)|consultanc(?:y|ies)|accelerators?|media|government(?: agencies)?|large incumbent corporations?|代理商|顧問公司|加速器|媒體|政府機關|大型既有企業)$/i;
 const softwareCompanyTitle = /^(?:(?:we are )?(?:an?|the) (?:[a-z-]+,? ){0,6}software company\b|(?:我們(?:是|為)|一家|一間).{0,24}軟體(?:公司|企業))/i;
-const subscriptionProduct = /\bsubscription plans?\b|\bper month\b|訂閱方案|月費/i;
+const subscriptionProduct = /\bsubscription plans?\b|\bper month\b|訂閱方案|月費|\$\s*[\d,]+\s*\/\s*月/i;
 const companyAboutPath = /\/(?:about|company)(?:[./_-]|$)/i;
+const productPricingPath = /\/(?:pricing|plans)(?:[./_-]|$)/i;
+const serviceTermsPath = /\/(?:terms|eula)(?:[./_-]|$)/i;
 
 async function confirmSoftwareCategory(
   website: string, pages: ResearchPage[], product: Awaited<ReturnType<typeof readPublicPage>>,
-  exclusions: string, read: typeof readPublicPage,
+  legalName: string, exclusions: string, read: typeof readPublicPage,
 ) {
   const categories = exclusions.split(/[,，、;；]|\s+and\s+|以及|與/i).map(token => token.trim()).filter(Boolean);
   if (!categories.length || categories.some(category => !standardSoftwareCategories.test(category))) return null;
-  if (!product || !subscriptionProduct.test(plainResearchText(product.html))) return null;
-  const about = pages.find(page => page.website === website && official(page.url, website) && companyAboutPath.test(new URL(page.url).pathname));
-  if (!about) return null;
-  const verified = await read(about.url, website);
-  if (!verified) return null;
-  const quote = plainResearchText(verified.html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || "");
-  if (!softwareCompanyTitle.test(quote) || quote.length > 500 ||
-      /\bagenc(?:y|ies)\b|\bconsultanc(?:y|ies)\b|代理商|顧問公司/i.test(quote)) return null;
-  return { url: about.url, quote };
+  if (!product) return null;
+  const officialPages = pages.filter(page => page.website === website && official(page.url, website));
+  const readSection = (path: RegExp) => {
+    const page = officialPages.find(page => path.test(new URL(page.url).pathname));
+    return page ? read(page.url, website) : null;
+  };
+  if (!subscriptionProduct.test(plainResearchText(product.html))) {
+    const pricing = await readSection(productPricingPath);
+    if (!pricing || !subscriptionProduct.test(plainResearchText(pricing.html))) return null;
+  }
+  const about = await readSection(companyAboutPath);
+  const heading = plainResearchText(about?.html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || "");
+  if (about && softwareCompanyTitle.test(heading) && heading.length <= 500 &&
+      !/\bagenc(?:y|ies)\b|\bconsultanc(?:y|ies)\b|代理商|顧問公司/i.test(heading)) {
+    return { url: about.url, quote: heading };
+  }
+  const terms = await readSection(serviceTermsPath);
+  if (!terms) return null;
+  const name = legalName.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
+  const operator = new RegExp("(?:由\\s*[「『\"]?" + name +
+    "[」』\"]?\\s*(?:[（(][^）)]{0,40}[）)])?\\s*(?:提供|營運)|(?:provided|operated) by\\s+" + name + "(?:[.,\\s]|$))", "i");
+  const quote = [...terms.html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)].map(match => plainResearchText(match[1]))
+    .find(text => text.length <= 500 && /\b(?:saas|software|cloud platform)\b|軟體|雲端平台/i.test(text) && operator.test(text));
+  return quote ? { url: terms.url, quote } : null;
 }
 // All extracted evidence is checked against the independently fetched official page.
 export async function groundResearch(raw: unknown, country: string, criteria: ResearchCriteria, pages: ResearchPage[], read = readPublicPage, description = "") {
@@ -220,8 +237,11 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
       if (!researchBusinessSite(c.website)) return reject("directory_not_company");
       if (!pages.some(p => p.website === c.website)) return reject("unsearched_company");
       const keys = requiredChecks(criteria), checks = c.checks.filter(k => keys.includes(k.key)).map(k => ({ ...k }));
+      const exclusions = checks.find(k => k.key === "exclusions");
       const refs = [c.countrySource, ...checks.flatMap(k => k.source ? [k.source] : [])];
       const observed = new Map<string, string>();
+      let registeredName: string | null = null;
+      let unverifiedExclusion: typeof c.countrySource | null = null;
       let sizeDisagrees = sizeConflicts.has(host(c.website));
       const officialPages = new Map(await Promise.all([...new Set(refs.map(ref => ref.url))]
         .filter(url => known.has(url) && !annualReportProfile(url) && official(url, c.website))
@@ -234,6 +254,7 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
           if (!registryReads.has(ref.url)) registryReads.set(ref.url, registeredOffice(employer.name));
           const registration = await registryReads.get(ref.url);
           if (!registration || normal(registration.address) !== normal(ref.quote)) return reject("unverified_registered_office");
+          if (ref === c.countrySource) registeredName = normal(employer.name);
           continue;
         }
         if (known.has(ref.url) && employerProfile(ref.url)) {
@@ -272,7 +293,11 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
         }
         if (!known.has(ref.url) || !official(ref.url, c.website)) return reject("untrusted_source");
         const p = officialPages.get(ref.url);
-        if (!p || !normal(plainResearchText(p.html)).includes(normal(ref.quote))) return reject("unverified_quote");
+        if (!p || !normal(plainResearchText(p.html)).includes(normal(ref.quote))) {
+          if (ref === c.countrySource || ref !== exclusions?.source || exclusions.status !== "pass" ||
+              checks.some(check => check !== exclusions && check.source === ref)) return reject("unverified_quote");
+          unverifiedExclusion = ref;
+        }
       }
       const countryQuote = c.countrySource.quote;
       const home = await cachedRead(c.website, c.website);
@@ -299,7 +324,9 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
           return reject("foreign_headquarters");
         }
       }
-      if (!aliases.some(identity => brands.some(brand => brand.includes(identity))) && !declaredBrandMatches(c.name, home?.html || "")) return reject("unproven_company_identity");
+      const registeredIdentity = home && registeredName === normal(legalName);
+      if (!registeredIdentity && !aliases.some(identity => brands.some(brand => brand.includes(identity))) &&
+          !declaredBrandMatches(c.name, home?.html || "")) return reject("unproven_company_identity");
       if (country === "TW" ? !taiwanEvidence(countryQuote) : !normal(countryQuote).includes(normal(countryLabel(country, "en")))) return reject("wrong_country");
       const streetAddress = (/\bno\.?\s*\d+/i.test(countryQuote) || /^\d+[a-z]?[, .]/i.test(countryQuote)) && /\b(?:rd|road|st|street|ln|lane|blvd|ave|avenue|dist|district)\b/i.test(countryQuote);
       if (!streetAddress && !/office|headquarter|based|address|located|operat|公司|地址|總部|辦公|據點|所在地|市.{0,50}(?:路|街|號)/i.test(countryQuote)) return reject("unproven_location");
@@ -341,19 +368,21 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
       }
       if (checks.some(k => k.status === "fail")) return reject("outside_criteria");
       if (checks.some(k => (k.key === "industry" || k.key === "market") && (k.status !== "pass" || !k.source))) return reject("unproven_core_fit");
-      const exclusions = checks.find(k => k.key === "exclusions");
       const industry = checks.find(k => k.key === "industry");
-      if (country === "TW" && exclusions?.status === "unknown" && employees?.status === "pass" &&
+      if (country === "TW" && exclusions && (exclusions.status === "unknown" || unverifiedExclusion) && employees?.status === "pass" &&
           (c.employeeRange?.max ?? Infinity) <= 50 && indexedEmployer?.name.endsWith("有限公司") &&
           /\bsaas\b|雲端軟體|軟體即服務/i.test(criteria.industry) && industry?.source) {
-        const confirmed = await confirmSoftwareCategory(c.website, pages, officialPages.get(industry.source.url) ?? null, criteria.exclusions, cachedRead);
+        const confirmed = await confirmSoftwareCategory(c.website, pages, officialPages.get(industry.source.url) ?? null,
+          indexedEmployer.name, criteria.exclusions, cachedRead);
         if (confirmed) {
           exclusions.status = "pass";
-          exclusions.reason = "企業自述為軟體公司，產品頁列出訂閱方案 / The company identifies as a software vendor and publishes its product subscription plans";
+          exclusions.reason = "官網可核對自有軟體與公開訂閱方案 / Official pages identify the software provider and its published subscription plans";
           exclusions.source = confirmed;
-          refs.push(confirmed);
+          if (unverifiedExclusion) refs[refs.indexOf(unverifiedExclusion)] = confirmed;
+          else refs.push(confirmed);
         }
       }
+      if (unverifiedExclusion && exclusions?.source === unverifiedExclusion) return reject("unverified_quote");
       for (const k of checks) if (k.status === "pass" && !k.source) { k.status = "unknown"; k.reason = "缺少來源 / Source missing"; }
       if (criteria.region) {
         const aliases: Record<string,string[]> = { taipei: ["taipei","台北","臺北"], taichung:["taichung","台中","臺中"], hsinchu:["hsinchu","新竹"], kaohsiung:["kaohsiung","高雄"], tainan:["tainan","台南","臺南"] };
