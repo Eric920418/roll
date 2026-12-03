@@ -8,6 +8,20 @@
 
 # 全球 B2B SaaS 搜尋更新（2026-12-03）
 
+已上線的 `21838b7` 使用全新普通 NOVA 試用會員帳號送出正式訂單 `24fff7e6-d2ce-47e0-911b-4366937b5fe7`。帳號無管理員權限或 QA 白名單，以一般資格、報價與 20 點預扣走正式登入、下單、背景處理及交付。全球 B2B SaaS、10–50 人及排除條件一致，2026-12-03 12:55:03 至 12:57:47（台北）完成，約 2 分 43 秒。首輪直接讀取名錄找到十四家並蒐集七十五份頁面，模型評估七家，獨立查核後第一次交付五家合格且有官方商務入口，零待確認、無錯誤。全單只有一次付費產品評估，未用付費網搜、第二輪、補單或 API 重核改寫首交。
+
+| 首次交付公司 | YC 專用員工欄位 | 已核實的官方商務入口 |
+| --- | --- | --- |
+| Lexi | [15 人](https://www.ycombinator.com/companies/lexi) | [hi@getlexi.io](https://www.getlexi.io/contact) |
+| Cekura | [15 人](https://www.ycombinator.com/companies/cekura-ai) | [support@cekura.ai，官方一般詢問入口](https://www.cekura.ai/contact) |
+| Zeit AI | [17 人](https://www.ycombinator.com/companies/zeit-ai) | [contact@zeit-ai.com](https://www.zeit-ai.com/book-a-demo) |
+| Distro | [11 人](https://www.ycombinator.com/companies/distro) | [info@distro.app](https://distro.app/) |
+| Merlin AI | [19 人](https://www.ycombinator.com/companies/merlin-ai) | [官方 Demo 洽詢表單](https://www.merlinai.co/demo) |
+
+交付後再次唯讀重讀五份企業頁，核對 Active、Team Size 與其連出的官網；另重讀官方產品及商務入口，四個公開信箱均有郵件 MX 記錄，表單可讀且有回覆欄位與示範用途。沒有寄信或送出表單。首交 JSON 指紋保持一致。員工數是企業公開刊載值，YC 未列該欄位更新日；Zeit 同頁介紹另稱十二人，兩個刊載值均在 10–50 人範圍，本單採專用欄位十七人。
+
+本單平台帳本 US$0.095070、會員測試帳號實扣 20 點；本輪兩筆正式測試平台合計 US$0.285952。對帳後本 UTC 月已知支出 US$2.328478、預留 US$0、未知費用零、剩餘 US$27.671522。沿用每筆目標 US$0.50、硬上限 US$3、每 UTC 月 US$30。一般會員資格已在正式環境核對可搜尋，全球是新工作區預設選項，既有工作區的明確市場保持原選擇。測試帳號已清理，原有三十七位會員資料指紋一致，二十八筆平台費用帳本完整保留。此為一筆全新正式單的五家驗收通過紀錄。
+
 首筆全球正式新單 `4b95b7b7-d04b-4b62-ac13-93101f127dbe` 使用一般 NOVA 試用會員權限、全球 B2B SaaS、10–50 人及相同排除條件，首次交付 Plutto、Bolto、Alguna 共三家合格且有官方商務入口。平台實支 US$0.190882，20 點預扣全退。網搜主要找到第三方目錄，兩輪取得符合範圍的原始人數頁分別僅四家和一家；另兩家未通過聯絡查核。
 
 全球 SaaS 搜尋改為先直接讀取 YC 公開 SaaS 企業名錄的前五頁，依 Active、人數區間及排除網域發現最多十四家不同官網的候選，優先 B2B 標籤。名錄未讀到有效資料時回到既有網搜。每家交付仍需重新讀取自己的 YC 企業頁比對員工欄位與官網，並以官網核對產品、排除條件及商務聯絡。原始名錄只做發現，名單不寫死公司名稱，不降低驗證要求，不新增 AI 呼叫或提高預算。[公開 SaaS 名錄](https://www.ycombinator.com/companies/industry/saas)
