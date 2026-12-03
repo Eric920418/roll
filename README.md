@@ -1,3 +1,13 @@
+# NOVA 信件垃圾信排查（2026-12-03）
+
+已從登入中的 Resend 核對 `rollgrp.com` 的 DKIM、寄信子網域 `send.rollgrp.com` SPF 與 MX 均為 Verified，公開 DMARC 為 `p=reject; adkim=r; aspf=r`。SPF 位於實際退信子網域，根網域沒有 SPF 不等於本系統未設定 SPF。近期每日提醒寄件者是 `NOVA <reminders@rollgrp.com>`，抽查 Resend ID `01a2396a-c3db-7d4d-94a3-fd025ba9ca8f` 顯示 Delivered。此狀態只代表收件伺服器接受，無法證明進入收件匣。
+
+該信 Deliverability Insights 標出舊版寄件基礎設施、寄件網域與 `rollon.com.tw` 連結及圖片不一致。純文字、DMARC、退訂及信件大小等檢查已具備。這些是改善線索，尚無受影響收件人的垃圾信標頭或分類原因，不能據此宣稱已找到根因或保證進收件匣。[Resend 官方排查指南](https://resend.com/guides/email/deliverability/why-emails-go-to-spam)
+
+已在原 `rollgrp.com` 啟動 Forge 的待驗證設定，退信子網域 `mail.rollgrp.com`；待 GoDaddy 加入 `CNAME mail → send.forge.rmta.net`、TTL Auto，再返回 Resend 驗證。Resend 明示驗證前沿用既有寄信流程。本次尚未更改 DNS、未點選已加入記錄、未切換正式寄件地址、未寄送測試或批次信。GoDaddy 目前已登出，需要使用者登入才能完成。新增與官網一致的寄件網域受到現方案網域數上限阻擋，UI 要求 Pro US$20／月；沒有購買、刪除其他專案網域或變更既有 MX／驗證記錄。
+
+後續驗收需核對新設定 Verified、實寄測試信的 SPF／DKIM／DMARC 結果，並由指定收件信箱確認收件匣分類。原始佇列 payload 與冪等鍵保持原樣，現有會員訂閱及提醒偏好未更動。
+
 # NOVA 恢復原價（2026-12-02）
 
 依使用者指示，NOVA 月繳維持 USD 149、年繳 USD 1,668，停止對新 NOVA 訂閱提供 NOVA80 首月優惠；SPARK 首月 USD 9.80、之後 USD 49 及原年繳不變。公開首頁、會員帳務、優惠報價 API 與新付款建立採相同適用方案規則，後台核對／啟用也只要求 SPARK 月繳；NOVA 卡片不再顯示首月折扣、刪除線或優惠標記。已建立的訂閱、續扣、優惠付款原請求重試與舊 PayPal 方案保留；其他定向優惠碼依原規則。本次不修改正式價格設定、會員資料或 PayPal 既有方案，不新增 schema 或套件。驗收：47 項相關回歸與完整 pnpm test 776／776 通過、零略過；涵蓋 NOVA80 新購 NOVA 拒絕且不建立付款、已保存 NOVA80 原請求按凍結金額重送、SPARK 單獨報價／後台啟用、NOVA 原價結帳不帶 SPARK 代碼、未確認 SPARK 折扣仍阻擋及其他優惠保留；其他優惠若未回傳所選方案的報價，也阻擋付款，不靜默改收原價。範圍 ESLint、TypeScript、正式建置通過。中英文 × 390／1440px × 月／年共八組本機瀏覽器核對：NOVA 月費 USD149、年付 USD1668（每月折算 USD139）、無首月刪除線及折扣標記，NOVA 操作區至少 44px 且無水平溢出；本機優惠環境關閉，SPARK 首月優惠由元件與 API 測試驗證，正式站八組畫面亦已核對，SPARK 首月仍為 USD9.80，NOVA 月繳 USD149、年繳 USD1668 且無首月折扣。正式三筆既有訂閱及優惠設定先做唯讀雜湊快照，核對產物位於既有視覺目錄 `nova-regular-20261202/`；未做真實扣款。
