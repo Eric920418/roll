@@ -6,6 +6,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { pdfRuntime } from './helpers/pdf-runtime';
 import type { ResearchCriteria, ExtractedCompany } from '../src/lib/prospecting/research-contract';
 import type { ResearchCheckpoint } from '../src/lib/prospecting/research-budget';
+import type { ResearchPage } from '../src/lib/prospecting/research';
 const criteria: ResearchCriteria = { version:1,offering:'Customer research software',industry:'B2B SaaS buyers',region:'',employeeMin:10,employeeMax:50,exclusions:'',additional:'' };
 const site=(n:number)=>`https://buyer${n}.example.com`;
 const name=(n:number)=>`B2B Buyer ${n}`;
@@ -437,10 +438,12 @@ test('A current registered office is verified only for the exact legal name and 
   const employer = { name: '示範雲股份有限公司', url: 'https://www.fintechspace.com.tw/zh-hant/fintech_team/example/', website: site(0), quote: '20 人', sourceUpdatedAt: new Date().toISOString().slice(0, 10) };
   const address = '臺北市中正區南海路1號13樓';
   const row = { Company_Name: employer.name, Company_Location: address, Company_Status_Desc: '核准設立' };
+  let registryAvailable = true;
   const load: typeof fetch = async input => {
     const url = new URL(String(input));
     assert.equal(url.origin, 'https://data.gcis.nat.gov.tw');
     assert.equal(url.searchParams.get('$filter'), 'Company_Name like 示範雲股份有限公司 and Company_Status eq 01');
+    if (!registryAvailable) return new Response(null, { status: 504 });
     return Response.json([row]);
   };
   const research = pdfRuntime({ 'server-only': {}, '@/lib/prisma': { prisma: { setting: {
@@ -458,9 +461,67 @@ test('A current registered office is verified only for the exact legal name and 
   const branded = async (url: string) => ({ url, html: html(0).replace(name(0), 'Product brand') });
   assert.equal((await research.groundResearch({ companies: [{ ...candidate, name: employer.name }] }, 'TW', criteria, evidence, branded)).companies[0]?.research?.classification, 'qualified');
   assert.equal((await research.groundResearch({ companies: [{ ...candidate, name: '不同公司股份有限公司' }] }, 'TW', criteria, evidence, branded)).rejections.unproven_company_identity, 1);
+  registryAvailable = false;
+  const recorded: ResearchPage[] = evidence.map(page => page.url === registry!.url
+    ? { ...page, registration: { address, checkedAt: registry!.checkedAt } } : page);
+  const retained = await research.groundResearch({ companies: [{ ...candidate, name: employer.name }] }, 'TW', criteria, recorded, branded);
+  assert.equal(retained.companies[0]?.research?.classification, 'qualified');
+  assert(retained.companies[0]?.evidence.some(ref => ref.source_url === registry!.url && ref.observed_at === registry!.checkedAt));
+  for (const changes of [
+    { registration: { address, checkedAt: '2000-01-01T00:00:00Z' } },
+    { registration: { address: '臺北市中正區南海路2號', checkedAt: registry!.checkedAt } },
+    { company: '其他公司股份有限公司' },
+  ]) {
+    const invalid: ResearchPage[] = recorded.map(page => page.url === registry!.url ? { ...page, ...changes } : page);
+    assert.equal((await research.groundResearch({ companies: [candidate] }, 'TW', criteria, invalid, read)).rejections.unverified_registered_office, 1);
+  }
+  registryAvailable = true;
   row.Company_Name = '名稱不同股份有限公司';
   assert.equal((await research.groundResearch({ companies: [candidate] }, 'TW', criteria, evidence, read)).rejections.unverified_registered_office, 1);
   assert.equal((await research.groundResearch({ companies: [candidate] }, 'TW', criteria, evidence.filter(page => page.url !== employer.url), read)).rejections.untrusted_source, 1);
+});
+
+test('A short first round reassesses omitted indexed software companies before delivery', async () => {
+  const evidence: ResearchPage[] = Array.from({ length: 6 }, (_, index) =>
+    pages(index).map(page => ({ ...page, text: page.text + ' Subscription plans for companies.' }))).flat();
+  for (const index of [4, 5]) evidence.push({
+    company: name(index), website: site(index), url: 'https://cd.nccu.edu.tw/company/view/' + (800 + index), text: '20',
+  });
+  const initial = { companies: Array.from({ length: 4 }, (_, index) => company(index)) };
+  const checkpoint: ResearchCheckpoint = { phase: 'check1', raw1: initial, pages1: evidence };
+  const stages: string[] = [];
+  const contact = runtime()<typeof import('../src/lib/prospecting/contact')>('src/lib/prospecting/contact.ts');
+  const research = runtime({
+    '@/lib/prisma': { prisma: {
+      setting: { findUnique: async () => null },
+      prospectingResearchSpend: { findUniqueOrThrow: async () => ({ costMicros: 121000 }) },
+    } },
+    './contact': { ...contact, readPublicPage: read },
+    './research-budget': {
+      researchCheckpoint: async () => ({ row: { state: 'running' }, checkpoint }),
+      saveResearchCheckpoint: async (_id: string, _lease: string, patch: ResearchCheckpoint) => Object.assign(checkpoint, patch),
+      paidResearchCall: async (_id: string, _lease: string, stage: string, input: { messages: {content: string}[] }) => {
+        stages.push(stage);
+        const state = JSON.parse(input.messages[0].content) as { pages: ResearchPage[] };
+        assert.deepEqual([...new Set(state.pages.map(p => p.website))], [site(4), site(5)]);
+        return { content: [{ type: 'tool_use', name: 'assess_buyers', input: { companies: [company(4), company(5)] } }] };
+      },
+    },
+  })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+  const order = { id: 'same-order', country: 'TW', description: 'Taiwan-based SaaS',
+    audienceRequest: { criteria, definition: { exclude_domains: [] } },
+  } as unknown as ProspectingOrder;
+  await research.researchTick(order, 'test-lease');
+  assert.equal(checkpoint.phase, 'collect2');
+  assert.equal(stages.length, 0);
+  await research.researchTick(order, 'test-lease');
+  assert.equal(checkpoint.phase, 'check2');
+  assert.deepEqual(stages, ['extract2']);
+  const result = await research.researchTick(order, 'test-lease');
+  assert.equal(checkpoint.phase, 'done');
+  assert.equal(result?.companies.length, 5);
+  assert(result?.companies.every(c => c.research?.classification === 'qualified'));
+  assert.deepEqual(stages, ['extract2']);
 });
 
 test('An unsupported exclusion quote requires retrievable first-party proof from the verified software operator', async () => {

@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { anthropicOptions } from "@/lib/ai/anthropic-options";
 import { backupRequest } from "./backup";
 import { ProspectingError, utcPeriod } from "./schema";
-import { researchModel, researchExtractionModel, researchMonthlyCap, researchOrderCap } from "./research-config";
+import { researchModel, researchExtractionModel, researchMonthlyCap, researchOrderCap, researchSearchReserve, researchExtractionReserve } from "./research-config";
 export type ResearchCheckpoint = { phase?: string; inFlight?: string | null; calls?: Record<string, { content: unknown[]; costMicros: number; model?: string; requestId?: string }>; [key: string]: unknown };
 type DB = Prisma.TransactionClient;
 const j = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
@@ -67,7 +67,7 @@ export async function paidResearchCall(orderId: string, token: string, stage: st
   // long-context rate, bounded outputs and tool fees, rounded up. No caching/thinking.
   // Sonnet extraction has no server search: <=80K input + <=8K output is <=$0.24.
   const model = search ? researchModel : researchExtractionModel;
-  const bound = search ? 1_600_000 : 250_000;
+  const bound = search ? researchSearchReserve : researchExtractionReserve;
   const admitted = await prisma.$transaction(async raw => {
     const tx = raw as unknown as DB;
     await owner(tx, orderId, token);

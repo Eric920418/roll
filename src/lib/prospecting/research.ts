@@ -11,7 +11,7 @@ import { annualReportKey, annualReportProfile, currentEmployerIndex, campusKey, 
 import { contactPath, readPublicPage, verifyCompany } from "./contact";
 import { researchCriteriaSchema, requiredChecks, researchCheckSchema, extractionSchema, extractedCompanySchema, researchProvider, researchQualified, type ExtractedCompany, type ResearchCriteria } from "./research-contract";
 import { paidResearchCall, saveResearchCheckpoint, researchCheckpoint, type ResearchCheckpoint } from "./research-budget";
-import { researchEnabled, researchModel, researchExtractionModel, researchOrderCap } from "./research-config";
+import { researchEnabled, researchModel, researchExtractionModel, researchOrderCap, researchSearchReserve, researchExtractionReserve } from "./research-config";
 import { ProspectingError, uniqueProspects, type PublicProspect } from "./schema";
 
 const candidatesPerRound = 14;
@@ -108,7 +108,8 @@ function employerHeadquarters(url: string, html: string) {
   return [...plainResearchText(introduction || "").matchAll(/(?:^|[。!?]\s*|\.\s+)((?:總公司|總部)\s*(?:設在|設於|位於|在)\s*[^。！？；，]{3,90}|(?:(?:we are|our company is) headquartered|our (?:headquarters|head office) (?:are|is)(?: located)?) (?:in|at) [^!?;.]{3,90})/gi)]
     .map(match => match[1].split(/\b(?:and|with|but|while)\b|另設|並設|亦設|而|但/i, 1)[0].trim()).find(taiwanEvidence);
 }
-export type ResearchPage = { company: string; website: string; url: string; text: string };
+type RegistryObservation = { address: string; checkedAt: string };
+export type ResearchPage = { company: string; website: string; url: string; text: string; registration?: RegistryObservation };
 type Shortlist = { name: string; urls: string[] };
 type EmployerObservation = { name: string; url: string; website: string; quote: string; sourceUpdatedAt?: string };
 function companyRegistryUrl(name: string) {
@@ -118,6 +119,9 @@ function companyRegistryUrl(name: string) {
   url.search = new URLSearchParams({ $format: "json", $filter: `Company_Name like ${legal} and Company_Status eq 01`, $skip: "0", $top: "5" }).toString();
   return url.href;
 }
+
+const isRegisteredTaiwanAddress = (address: unknown): address is string =>
+  typeof address === "string" && address.length <= 180 && taiwanEvidence(address) && /[市縣].+號/.test(address);
 
 export async function registeredOffice(name: string, load?: typeof fetch) {
   const url = companyRegistryUrl(name);
@@ -130,8 +134,14 @@ export async function registeredOffice(name: string, load?: typeof fetch) {
     const matches = items.filter(row => row?.Company_Name === name.normalize("NFKC").trim() && row?.Company_Status_Desc === "核准設立");
     if (matches.length !== 1) return null;
     const address: unknown = matches[0].Company_Location;
-    return typeof address === "string" && address.length <= 180 && taiwanEvidence(address) && /[市縣].+號/.test(address) ? { url, address } : null;
+    return isRegisteredTaiwanAddress(address) ? { url, address, checkedAt: new Date().toISOString() } : null;
   } catch { return null; }
+}
+
+function currentRegistryObservation(page: ResearchPage | undefined, employer: EmployerObservation) {
+  if (page?.company !== employer.name || !page.registration || !isRegisteredTaiwanAddress(page.registration.address)) return null;
+  const age = Date.now() - Date.parse(page.registration.checkedAt);
+  return age >= 0 && age <= 15 * 60 * 1000 ? page.registration : null;
 }
 export function researchShortlist(raw: unknown): Shortlist[] {
   if (!raw || typeof raw !== "object" || !("candidates" in raw) || !Array.isArray(raw.candidates)) return [];
@@ -251,9 +261,11 @@ export async function groundResearch(raw: unknown, country: string, criteria: Re
           const employer = indexedEmployers.find(entry => host(entry.website) === host(c.website) &&
             pages.some(page => page.url === entry.url && page.website === c.website) && companyRegistryUrl(entry.name) === ref.url);
           if (!employer || ref !== c.countrySource && ref !== checks.find(k => k.key === "market")?.source) return reject("untrusted_source");
-          if (!registryReads.has(ref.url)) registryReads.set(ref.url, registeredOffice(employer.name));
-          const registration = await registryReads.get(ref.url);
+          const saved = currentRegistryObservation(pages.find(page => page.website === c.website && page.url === ref.url), employer);
+          if (!saved && !registryReads.has(ref.url)) registryReads.set(ref.url, registeredOffice(employer.name));
+          const registration = saved ?? await registryReads.get(ref.url);
           if (!registration || normal(registration.address) !== normal(ref.quote)) return reject("unverified_registered_office");
+          observed.set(ref.url, registration.checkedAt);
           if (ref === c.countrySource) registeredName = normal(employer.name);
           continue;
         }
@@ -515,6 +527,7 @@ async function collectPages(candidates: Shortlist[], urls: string[], excluded: s
       if (employer && checkMoreSources && !officialEvidence.some(page => publishedAddress.test(page.text)) && !evidence[0].text.includes("headquarters statement")) {
         const registration = await registeredOffice(employer.name);
         if (registration) evidence.push({ company: employer.name, website, url: registration.url,
+          registration: { address: registration.address, checkedAt: registration.checkedAt },
           text: "Taiwan Ministry of Economic Affairs registered corporate office (quote only the exact address): " + registration.address });
       }
       return evidence.concat(officialEvidence);
@@ -735,9 +748,28 @@ Avoid making the first search so restrictive that it requires the exact employee
   for (const [reason, count] of Object.entries(result.rejections)) rejections[reason] = (rejections[reason] || 0) + count;
   const enough = eligible.length >= 5;
   const latest = await prisma.prospectingResearchSpend.findUniqueOrThrow({ where: { orderId: order.id } });
-  // A second round is useful only when there is room for its worst-case call + extraction.
-  if (round === 1 && !enough && latest.costMicros + 1_850_000 <= researchOrderCap) {
-    await saveResearchCheckpoint(order.id, token, { accepted: all, rejections, phase: "search2" }); return null;
+  if (round === 1 && !enough) {
+    if (sizeFilteredSaas && latest.costMicros + researchExtractionReserve <= researchOrderCap) {
+      const assessed = new Set(priorAssessments.map(company => host(company.website)));
+      const unassessed = [...new Set(priorPages.filter(page => employerProfile(page.url) &&
+        !assessed.has(host(page.website)) && !definition.exclude_domains.some(domain =>
+          host(page.website) === domain || host(page.website).endsWith("." + domain))).map(page => page.website))];
+      const supported = new Set(unassessed.filter(website => {
+        const sources = priorPages.filter(page => page.website === website && official(page.url, website));
+        return sources.some(page => subscriptionProduct.test(page.text) || /\bSaaS\b|software as a service|free trial|軟體即服務|免費試用/i.test(page.text)) &&
+          sources.some(page => contactPath(page.url));
+      }).slice(0, 5));
+      if (supported.size > 5 - eligible.length) {
+        await saveResearchCheckpoint(order.id, token, {
+          accepted: all, rejections, phase: "collect2", pages2: priorPages.filter(page => supported.has(page.website)),
+        });
+        return null;
+      }
+    }
+    if (latest.costMicros + researchSearchReserve + researchExtractionReserve <= researchOrderCap) {
+      await saveResearchCheckpoint(order.id, token, { accepted: all, rejections, phase: "search2" });
+      return null;
+    }
   }
   const final = { companies: all.slice(0, 5), rejections, raw: [cp.raw1, cp.raw2].flatMap(v => extracted(v)), pages: [...(cp.pages1 as ResearchPage[] || []), ...(cp.pages2 as ResearchPage[] || [])] };
   await saveResearchCheckpoint(order.id, token, { accepted: all, rejections, phase: "done", final });
