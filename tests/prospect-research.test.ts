@@ -107,6 +107,54 @@ test('Y Combinator workforce binds the active profile, visible size and linked o
   payload.props.company.ycdc_status = 'Inactive';
   assert.equal(mod.employerSize(profile, profileHtml()), null);
 });
+const startupRosterHtml = (page: number, companies: unknown[], totalPages = 8) => '<div data-page="' +
+  JSON.stringify({ props: { currentPage: page, totalPages, industrySlug: 'saas', companies } }).replaceAll('"', '&quot;') + '"></div>';
+const startupRosterCompany = (n: number) => ({ name: name(n), slug: 'buyer-' + n, website: site(n),
+  team_size: 20, ycdc_status: 'Active', tags: n % 2 ? ['saas'] : ['saas', 'b2b'] });
+test('Worldwide roster discovery bounds pagination and excludes inactive, out-of-range, duplicate and member-blocked companies', async () => {
+  const index = runtime()<typeof import('../src/lib/prospecting/employer-index')>('src/lib/prospecting/employer-index.ts');
+  const url = index.startupDirectoryUrl;
+  const roster = (page: number) => startupRosterHtml(page, [
+    ...Array.from({ length: 6 }, (_, i) => startupRosterCompany((page - 1) * 6 + i)),
+    startupRosterCompany(0), { ...startupRosterCompany(91), ycdc_status: 'Inactive' },
+    { ...startupRosterCompany(92), team_size: 51 }, { ...startupRosterCompany(93), team_size: 9 },
+    { ...startupRosterCompany(94), website: 'http://127.0.0.1/private' },
+  ]);
+  assert.equal(index.startupDirectoryPage('https://other.example/companies/industry/saas', roster(1)), null);
+  assert.equal(index.startupDirectoryPage(url + '?page=2', roster(1)), null);
+  assert.equal(index.startupDirectoryPage(url + '?redirect=private', roster(1)), null);
+  const reads: string[] = [];
+  const result = await mod.worldwideEmployerCandidates(criteria, ['buyer1.example.com'], async source => {
+    reads.push(source); const page = Number(new URL(source).searchParams.get('page') || '1');
+    assert(page <= 5); return { url: source, html: roster(page) };
+  });
+  assert.equal(reads.length, 5);
+  assert.equal(result.length, 14);
+  assert.equal(new Set(result.map(c => c.website)).size, result.length);
+  assert(result.every(c => c.quote === '20 people' && c.website !== site(1) && !/buyer9[1-4]\./.test(c.website)));
+  assert(result.every(c => Number(new URL(c.website).hostname.match(/buyer(\d+)/)![1]) % 2 === 0));
+  assert.equal((await mod.worldwideEmployerCandidates(criteria, [], async () => null)).length, 0);
+});
+test('Worldwide SaaS uses the actual public roster before spending on search and persists employer profile candidates', async () => {
+  let saved: Partial<ResearchCheckpoint> = {};
+  const research = runtime({
+    './contact': { readPublicPage: async (url: string) => ({ url, html: startupRosterHtml(1,
+      Array.from({ length: 6 }, (_, i) => startupRosterCompany(i)), 1) }) },
+    './research-budget': {
+      researchCheckpoint: async () => ({ row: { state: 'running' }, checkpoint: { phase: 'search1' } }),
+      saveResearchCheckpoint: async (_id: string, _token: string, patch: Partial<ResearchCheckpoint>) => { saved = patch; },
+      paidResearchCall: async () => { throw Error('Roster candidates must be considered before paid web search'); },
+    },
+  })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+  const order = { id: 'global-roster-order', userId: 'ordinary-member', country: 'GLOBAL',
+    audienceRequest: { criteria, definition: { exclude_domains: [new URL(site(0)).hostname] } },
+  } as unknown as ProspectingOrder;
+  assert.equal(await research.researchTick(order, 'lease'), null);
+  assert.equal(saved.phase, 'collect1');
+  const profiles = saved.profiles1 as { url: string; website: string }[];
+  assert.equal(profiles.length, 5);
+  assert(profiles.every(p => p.url.startsWith('https://www.ycombinator.com/companies/buyer-') && p.website !== site(0)));
+});
 test('An independently discovered company becomes unconfirmed when employer indexes disagree on its size', async () => {
   const checkedAt = new Date().toISOString();
   const campus = { name: name(0), website: site(0), url: 'https://cd.nccu.edu.tw/company/view/1592', quote: '10-20' };

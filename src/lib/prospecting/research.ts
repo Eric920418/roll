@@ -7,7 +7,7 @@ import type { ProspectingOrder } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { countryLabel } from "@/lib/member-options";
 import { prospectKey, prospectShortlistSchema, publicWebsite, specialistContactSource, taiwanEvidence } from "@/lib/validation/prospect-schema";
-import { annualReportKey, annualReportProfile, currentEmployerIndex, campusKey, campusProfile, disputedAnnualReport, employeeBounds, employerSourceKey, fintechSpaceKey, fintechSpaceProfile, indexKey, opposingWorkforceEvidence, socialInnovationKey, socialInnovationProfile, startupEmployerProfile, taiwanEmployerKeys, taiwanJobsKey, taiwanJobsProfile } from "./employer-index";
+import { annualReportKey, annualReportProfile, currentEmployerIndex, campusKey, campusProfile, disputedAnnualReport, employeeBounds, employerSourceKey, fintechSpaceKey, fintechSpaceProfile, indexKey, opposingWorkforceEvidence, socialInnovationKey, socialInnovationProfile, startupDirectoryPage, startupDirectoryUrl, startupEmployerProfile, taiwanEmployerKeys, taiwanJobsKey, taiwanJobsProfile } from "./employer-index";
 import { contactPath, readPublicPage, verifyCompany } from "./contact";
 import { researchCriteriaSchema, requiredChecks, researchCheckSchema, extractionSchema, extractedCompanySchema, researchProvider, researchQualified, worldwideMarket, type ExtractedCompany, type ResearchCriteria } from "./research-contract";
 import { paidResearchCall, saveResearchCheckpoint, researchCheckpoint, type ResearchCheckpoint } from "./research-budget";
@@ -131,6 +131,30 @@ type RegistryObservation = { address: string; checkedAt: string };
 export type ResearchPage = { company: string; website: string; url: string; text: string; registration?: RegistryObservation };
 type Shortlist = { name: string; urls: string[] };
 type EmployerObservation = { name: string; url: string; website: string; quote: string; sourceUpdatedAt?: string };
+// The public roster discovers candidates. Each individual employer profile is
+// read again before its workforce field can support a delivered company.
+export async function worldwideEmployerCandidates(criteria: ResearchCriteria, excluded: string[], read = readPublicPage) {
+  const first = await read(startupDirectoryUrl, new URL(startupDirectoryUrl).origin);
+  const initial = first && startupDirectoryPage(first.url, first.html);
+  if (!initial) return [];
+  const remaining = await Promise.all(Array.from({ length: Math.min(initial.totalPages, 5) - 1 }, async (_, i) => {
+    const url = startupDirectoryUrl + "?page=" + (i + 2), page = await read(url, new URL(url).origin);
+    return page && startupDirectoryPage(page.url, page.html);
+  }));
+  const entries = [initial, ...remaining].flatMap(page => page ? page.entries : []).filter(entry => {
+    const bounds = employeeBounds(entry.quote), domain = host(entry.website);
+    return bounds && bounds.min >= (criteria.employeeMin ?? 0) && bounds.max <= (criteria.employeeMax ?? Infinity) &&
+      researchBusinessSite(entry.website) && !employerCategoryExcluded(entry.name, criteria.industry, criteria.exclusions) &&
+      !excluded.some(value => domain === value || domain.endsWith("." + value));
+  }).sort((a, b) => Number(b.tags.includes("b2b")) - Number(a.tags.includes("b2b")));
+  const seen = new Set<string>();
+  return entries.filter(entry => {
+    const domain = host(entry.website);
+    if (seen.has(domain)) return false;
+    seen.add(domain);
+    return true;
+  }).slice(0, candidatesPerRound).map(({ name, url, website, quote }) => ({ name, url, website, quote }));
+}
 function companyRegistryUrl(name: string) {
   const legal = name.normalize("NFKC").trim();
   if (foreignEmployerName.test(legal) || !/^[\p{Script=Han}A-Za-z0-9]{2,60}(?:股份有限公司|有限公司)$/u.test(legal)) return null;
@@ -594,6 +618,14 @@ export async function researchTick(order: ProspectingOrder, token: string) {
   if ((phase.startsWith("search") || phase.startsWith("collect")) && !researchEnabled(order.userId)) throw new ProspectingError("AI 搜尋已暫停，不追加付費呼叫 / AI research paused; no further paid calls", 503, "research_paused");
   if (phase.startsWith("search")) {
     let extraProfiles: EmployerObservation[] = [];
+    if (order.country === worldwideMarket && sizeFilteredSaas) {
+      const profiles = await worldwideEmployerCandidates(criteria, excluded);
+      if (profiles.length) {
+        await saveResearchCheckpoint(order.id, token, { [`profiles${round}`]: profiles,
+          [`globalDirectoryReadAt${round}`]: new Date().toISOString(), phase: `collect${round}` });
+        return null;
+      }
+    }
     if (useProfiles && sizeFilteredSaas) {
       const snapshots = await Promise.all(taiwanEmployerKeys.map(async key =>
         currentEmployerIndex((await prisma.setting.findUnique({ where: { key } }))?.value)));
