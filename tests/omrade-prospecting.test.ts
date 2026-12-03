@@ -28,6 +28,7 @@ const html = async (url: string) => ({ url, html: `<form><textarea name="message
 test("Omrade input only accepts one ISO market and 5/10; buyer ICP and UTC periods stay independent of seller industry", () => {
   const input = { requestId: randomUUID(), revision: 0, country: "TW", description: "Operations teams buying inventory tools", count: 5 };
   assert(orderInputSchema.safeParse(input).success);
+  assert(orderInputSchema.safeParse({ ...input, country: "GLOBAL", provider: "anthropic_research" }).success);
   for (const invalid of [{ count: 6 }, { country: "Taiwan" }, { max_charge_cents: 1 }, { description: "" }]) assert(!orderInputSchema.safeParse({ ...input, ...invalid }).success);
   assert.equal(utcPeriod(new Date("2026-10-31T23:59:59Z")), "2026-10");
   assert.equal(utcPeriod(new Date("2026-11-01T00:00:00Z")), "2026-11");
@@ -71,6 +72,23 @@ test("Public email needs official HTML; shared inboxes, possible matches, privat
   assert.equal(uniqueProspects([company, company], []).length, 1);
   assert.equal(uniqueProspects([company], [" Ｎｅｗ Ｂｕｙｅｒ 0 Co., Ltd. "]).length, 0);
   assert.equal(uniqueProspects([company], [raw.website_url]).length, 0);
+});
+test("Public sales demo forms qualify while newsletter and account registration forms remain unverified", async () => {
+  const raw = { ...providerCompany(), contacts: { emails: [], people: [], contact_pages: [{
+    url: "https://buyer0.example.com/demo", access: "public", kind: "contact_page", status: "published", observed_at: new Date().toISOString(),
+  }] } };
+  assert(contactModule.contactPath(raw.contacts.contact_pages[0].url));
+  assert(contactModule.contactPath("https://buyer0.example.com/book-a-demo"));
+  for (const purpose of ["Request your demo", "Get a demo"]) {
+    const body = '<form><h1>' + purpose + '</h1><input type="email" required><button type="submit">Continue</button></form>';
+    const checked = await contactModule.verifyCompany(raw, "GLOBAL", async url => ({ url, html: body }));
+    assert.equal(checked.company?.contact.kind, "page");
+    assert.equal(checked.company?.contact.value, raw.contacts.contact_pages[0].url);
+  }
+  for (const purpose of ["Subscribe to our newsletter", "Create your account"]) {
+    const body = '<form><h1>' + purpose + '</h1><input type="email" required><button type="submit">Continue</button></form>';
+    assert.equal((await contactModule.verifyCompany(raw, "GLOBAL", async url => ({ url, html: body }))).rejection, "no_verified_contact");
+  }
 });
 test("Omrade v1.0.3 accepts an omitted people array and inbox kind without inventing a named contact", async () => {
   const raw = providerCompany();

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { publicWebsite } from "@/lib/validation/prospect-schema";
 import { campusProfile, employeeBounds, socialInnovationProfile } from "./employer-index";
 export const researchProvider = "anthropic_research" as const;
+export const worldwideMarket = "GLOBAL" as const;
 export const researchCriteriaSchema = z.object({
   version: z.literal(1), offering: z.string().trim().min(3).max(600), industry: z.string().trim().min(2).max(300),
   region: z.string().trim().max(200), employeeMin: z.number().int().min(1).max(10000000).nullable(),

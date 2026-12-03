@@ -1,4 +1,4 @@
-import { researchProvider, researchCriteriaSchema, researchQualified } from "./research-contract";
+import { researchProvider, researchCriteriaSchema, researchQualified, worldwideMarket } from "./research-contract";
 import { researchEnabled, legacySubmissionsDisabled, researchModel, researchExtractionModel } from "./research-config";
 import { reserveResearch } from "./research-budget";
 import { memberTokenQuote } from "@/lib/credits/pricing";
@@ -76,7 +76,7 @@ export async function prospectSnapshot(userId: string, cursor?: string, submissi
     submissionId && !cursor ? prisma.prospectingOrder.findUnique({ where: { userId_requestId: { userId, requestId: submissionId }, AND: emptyDelivery } }) : null,
   ]);
   const suggested = audienceDescription(readIcp(context.profile?.icpDetails)) || context.profile?.icp?.slice(0, 4000) || "";
-  const values = workspace || { revision: 0, country: "TW", description: suggested };
+  const values = workspace || { revision: 0, country: researchEnabled(userId) ? worldwideMarket : "TW", description: suggested };
   const delivered = usage._sum.deliveredCount || 0, reserved = usage._sum.reservedCount || 0;
   const gift = rights.poc ? await prisma.tokenLedger.findUnique({ where: { eventKey: `poc:${userId}` } }) : null;
   const pricing = { ...tokens.pricing, searchFee: gift?.availableDelta || tokens.pricing.searchFee };
@@ -108,6 +108,7 @@ export async function createProspectOrder(userId: string, input: z.infer<typeof 
     const pricing = await memberTokenQuote(tx, userId);
     if (input.pricingVersion !== pricing.version || input.count !== 5) throw new ProspectingError(`新搜尋固定五家公司，請重新載入確認報價 / New searches require five companies; reload and confirm current pricing`, input.pricingVersion && input.pricingVersion !== pricing.version ? 409 : 400, "pricing_confirmation_required");
     const research = researchEnabled(userId);
+    if (input.country === worldwideMarket && !research) throw new ProspectingError("全球搜尋需要 AI 公司研究 / Worldwide search requires AI company research", 400, "worldwide_requires_research");
     const legacy = !legacySubmissionsDisabled();
     const backup = legacy && backupEnabled();
     const provider = research || !legacy ? researchProvider : backup ? backupProvider : "omrade";
@@ -123,7 +124,7 @@ export async function createProspectOrder(userId: string, input: z.infer<typeof 
     if ((workspace?.revision || 0) !== input.revision) throw new ProspectingError("另一頁已更新搜尋條件，輸入保留；請載入並比對 / Search criteria changed in another tab; reload and compare", 409, "version_conflict");
     const period = utcPeriod(), monthly = await tx.prospectingOrder.aggregate({ where: { userId, period }, _sum: { reservedCount: true, deliveredCount: true } });
     if ((monthly._sum.reservedCount || 0) + (monthly._sum.deliveredCount || 0) + input.count > pricing.monthlyCompanies) throw new ProspectingError("本月交付與預留量已達上限，請選較小批次或下個 UTC 月再試 / Monthly delivered and reserved limit reached; choose a smaller batch or retry next UTC month", 429, "member_quota");
-    const context = await exclusions(userId, tx, true), definition = { description: input.description, countries: [input.country], industries: [], exclude_domains: context.domains, contact_requirement: "email_or_contact_page" };
+    const context = await exclusions(userId, tx, true), definition = { description: input.description, countries: input.country === worldwideMarket ? [] : [input.country], industries: [], exclude_domains: context.domains, contact_requirement: "email_or_contact_page" };
     const audienceHash = hash(definition), sameAudience = workspace?.audienceHash === audienceHash && workspace.omradeIcpId && workspace.omradeIcpVersion;
     await tx.prospectingWorkspace.upsert({ where: { userId }, create: { userId, country: input.country, description: input.description, ...(criteria ? { criteria: json(criteria) } : {}), revision: 1 }, update: { country: input.country, description: input.description, ...(criteria ? { criteria: json(criteria) } : {}), revision: { increment: 1 } } });
     if (backup) {

@@ -26,6 +26,7 @@ test("Country and industry aliases are deterministic and unknown legacy values a
   assert.equal(countryCode("United States of America"), "US"); assert.equal(countryCode("UK"), "GB");
   assert.equal(countryCode("Imaginary country"), null); assert.equal(canonicalCountry("Old entry"), "Old entry");
   assert.equal(countryLabel("TW", "zh-tw"), "台灣"); assert.equal(countryLabel("TW"), "Taiwan");
+  assert.equal(countryLabel("GLOBAL", "zh-tw"), "全球"); assert.equal(countryLabel("GLOBAL"), "Worldwide");
   assert.equal(industryCode("SaaS"), "saas"); assert.equal(industryCode("金融科技"), "fintech");
   assert.equal(listingSchema.safeParse({ country: "Invalid" }).success, false);
   assert.equal(listingSchema.safeParse({ q: "x".repeat(101) }).success, false);

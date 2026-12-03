@@ -7,6 +7,7 @@ export const taiwanJobsKey = "prospecting.taiwanjobs-employer-index.v1";
 export const taiwanJobsProfile = (url: string) => /^https:\/\/job\.taiwanjobs\.gov\.tw\/Internet\/jobwanted\/company_desc2\.aspx\?EMPLOYER_ID=[1-9]\d{0,17}$/.test(url);
 export const campusKey = "prospecting.nccu-employer-index.v1";
 export const campusProfile = (url: string) => /^https:\/\/cd\.nccu\.edu\.tw\/company\/view\/[1-9]\d{0,9}$/.test(url);
+export const startupEmployerProfile = (url: string) => /^https:\/\/www\.ycombinator\.com\/companies\/[a-z0-9][a-z0-9-]{0,100}$/.test(url);
 export const fintechSpaceKey = "prospecting.fintechspace-employer-index.v1";
 export const fintechSpaceProfile = (url: string) => /^https:\/\/www\.fintechspace\.com\.tw\/zh-hant\/fintech_team\/[\w%.-]+\/$/.test(url);
 export const annualReportKey = "prospecting.annual-report-employer-index.v1";

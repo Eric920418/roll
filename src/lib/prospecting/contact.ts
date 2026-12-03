@@ -5,6 +5,7 @@ import { z } from "zod";
 import { publicWebsite, specialistContactSource, specialistInbox } from "@/lib/validation/prospect-schema";
 import { publicProspectAddress } from "@/lib/validation/prospect-contact";
 import { providerCompanySchema, type PublicProspect } from "./schema";
+import { worldwideMarket } from "./research-contract";
 const host = (url: string) => new URL(url).hostname.replace(/^www\./, "");
 const official = (url: string, website: string) => publicWebsite(url) && (host(url) === host(website) || host(url).endsWith(`.${host(website)}`));
 const maxHtmlBytes = 2 * 1024 * 1024;
@@ -12,7 +13,7 @@ export function contactPath(url: string) {
   const { pathname, hash } = new URL(url);
   try {
     const path = decodeURI(pathname);
-    return /(?:contact|enquir|inquir|聯絡|聯繫|联系我们)/i.test(path + decodeURI(hash)) && !/(?:privacy|legal|careers?|jobs?|terms)/i.test(path);
+    return /(?:contact|enquir|inquir|聯絡|聯繫|联系我们|(?:^|\/)(?:(?:book|request|get|schedule)(?:-a)?-)?demo(?:$|[/.#])|talk-to-sales)/i.test(path + decodeURI(hash)) && !/(?:privacy|legal|careers?|jobs?|terms)/i.test(path);
   } catch { return false; }
 }
 export async function readPublicPage(value: string, website: string): Promise<{ url: string; html: string } | null> {
@@ -91,7 +92,7 @@ export async function verifyCompany(raw: unknown, country: string, read = readPu
   if (!parsed.success) return { rejection: "invalid_fields" };
   const c = parsed.data;
   if (c.icp_fit?.classification === "outside") return { rejection: "outside_icp" };
-  if (c.country_code !== country) return { rejection: "wrong_country" };
+  if (country !== worldwideMarket && c.country_code !== country) return { rejection: "wrong_country" };
   if (c.domain.toLowerCase().replace(/^www\./, "").replace(/\.$/, "") !== host(c.website_url)) return { rejection: "domain_mismatch" };
   // A provider label is not a quote: verify that at least one public fit source is readable.
   const fit = c.fit_evidence[0], fitPage = await read(fit.source_url, new URL(fit.source_url).origin);
@@ -110,13 +111,15 @@ export async function verifyCompany(raw: unknown, country: string, read = readPu
     const published = text(page.html).match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) || [];
     if (published.some(v => v.toLowerCase() === route.email.toLowerCase())) { contact = { kind: "email", value: route.email, source: page.url, name: !sharedInbox(route.email) && route.name && text(page.html).includes(route.name) ? route.name : null, role: !sharedInbox(route.email) && route.name && route.role && text(page.html).includes(route.name) && text(page.html).includes(route.role) ? route.role : null }; break; }
   }
-  const businessForm = (html: string) => (text(html).match(/<form\b[^>]*>[\s\S]*?<\/form>/gi) || []).some(form =>
+  const businessForm = (html: string, url: string) => (text(html).match(/<form\b[^>]*>[\s\S]*?<\/form>/gi) || []).some(form =>
     /<textarea\b|name\s*=\s*["'](?:message|subject|enquiry|inquiry)["']/i.test(form) ||
-    /type\s*=\s*["']email["']/i.test(form) && /name\s*=\s*["'][^"']*(?:company|公司|企業)/i.test(form) && /type\s*=\s*["']submit["']|<button\b/i.test(form) && /contact|enquir|inquir|諮詢|洽詢|聯絡|聯繫|想瞭解的服務/i.test(form));
+    /type\s*=\s*["']email["']/i.test(form) && /name\s*=\s*["'][^"']*(?:company|公司|企業)/i.test(form) && /type\s*=\s*["']submit["']|<button\b/i.test(form) && /contact|enquir|inquir|諮詢|洽詢|聯絡|聯繫|想瞭解的服務/i.test(form) ||
+    /demo/i.test(new URL(url).pathname) && /type\s*=\s*["']email["']/i.test(form) && /type\s*=\s*["']submit["']|<button\b/i.test(form) &&
+    /(?:request|schedule|book|get)\s+(?:your\s+|a\s+)?demo/i.test(form.replace(/<[^>]*>/g, " ")));
   const qualifies = async (page: { url: string; html: string }) => !specialistContactSource(page.url) && (contactPath(page.url) || contactPages.has(page.url)) && (
     protectedEmail(text(page.html)) ||
     [...text(page.html).matchAll(/href\s*=\s*["']mailto:([^"'?\s]+)/gi)].some(m => z.email().safeParse(m[1]).success && !specialistInbox(m[1])) ||
-    businessForm(page.html) || /hbspt\.forms\.create/.test(page.html) && await publishedHubSpotInquiry(page.html)
+    businessForm(page.html, page.url) || /hbspt\.forms\.create/.test(page.html) && await publishedHubSpotInquiry(page.html)
   );
   if (!contact) {
     let page;
@@ -134,5 +137,5 @@ export async function verifyCompany(raw: unknown, country: string, read = readPu
     if (email) { contact = { kind: "email", value: email, source: page.url, name: null, role: null }; break; }
   }
   if (!contact) return { rejection: "no_verified_contact" };
-  return { company: { id: c.company_id, name: c.name, website: c.website_url, country: c.country_code, quality: c.match_quality, note: c.match_note || null, evidence: c.fit_evidence, researchedAt: c.researched_at, contact } };
+  return { company: { id: c.company_id, name: c.name, website: c.website_url, country: c.country_code || worldwideMarket, quality: c.match_quality, note: c.match_note || null, evidence: c.fit_evidence, researchedAt: c.researched_at, contact } };
 }

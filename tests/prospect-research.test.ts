@@ -66,6 +66,47 @@ test('Workforce evidence distinguishes a company team from a customer headcount'
     assert.equal(result.companies[0]?.research?.classification, classification, statement);
   }
 });
+
+test('Worldwide research checks real businesses without imposing an office country', async () => {
+  const candidate = company();
+  candidate.countrySource.quote = 'We develop B2B software for enterprise customers.';
+  candidate.checks[1].source = candidate.countrySource;
+  const noOffice = async (url: string) => ({ url, html: html(0).replace('Our headquarters are in Taipei, Taiwan.', '') });
+  const worldwide = await mod.groundResearch({ companies: [candidate] }, 'GLOBAL', criteria, pages(), noOffice);
+  assert.equal(worldwide.companies[0]?.research?.classification, 'qualified');
+  assert.equal(worldwide.companies[0]?.country, 'GLOBAL');
+  assert.equal((await mod.groundResearch({ companies: [candidate] }, 'TW', criteria, pages(), noOffice)).rejections.wrong_country, 1);
+  candidate.checks[2].source!.quote = 'We are 20 people.';
+  const team = async (url: string) => {
+    const page = await noOffice(url);
+    return { ...page, html: page.html.replace('We have 20 employees.', 'We are 20 people.') };
+  };
+  assert.equal((await mod.groundResearch({ companies: [candidate] }, 'GLOBAL', criteria, pages(), team)).companies[0]?.research?.classification, 'qualified');
+});
+
+test('Y Combinator workforce binds the active profile, visible size and linked official domain', async () => {
+  const profile = 'https://www.ycombinator.com/companies/buyer-zero';
+  const candidate = company();
+  candidate.checks[2].source = { url: profile, quote: '20 people' };
+  const payload = { props: { company: {
+    slug: 'buyer-zero', name: candidate.name, website: candidate.website, team_size: 20, ycdc_status: 'Active',
+  } } };
+  const profileHtml = (size = 20) => '<div data-page="' + JSON.stringify(payload).replaceAll('"', '&quot;') +
+    '"></div><span>Team Size:</span><span>' + size + '</span>';
+  const employer = mod.employerSize(profile, profileHtml());
+  assert.equal(employer?.website, candidate.website);
+  assert.equal(employer?.quote, '20 people');
+  assert.equal(mod.researchBusinessSite(profile), false);
+  const evidence = [...pages(), { company: candidate.name, website: candidate.website, url: profile, text: '20 people' }];
+  const verify = async (url: string) => url === profile ? { url, html: profileHtml() } : read(url);
+  assert.equal((await mod.groundResearch({ companies: [candidate] }, 'GLOBAL', criteria, evidence, verify)).companies[0]?.research?.classification, 'qualified');
+  payload.props.company.website = site(1);
+  assert.equal((await mod.groundResearch({ companies: [candidate] }, 'GLOBAL', criteria, evidence, verify)).rejections.unverified_employee_profile, 1);
+  payload.props.company.website = candidate.website;
+  assert.equal(mod.employerSize(profile, profileHtml(21)), null);
+  payload.props.company.ycdc_status = 'Inactive';
+  assert.equal(mod.employerSize(profile, profileHtml()), null);
+});
 test('An independently discovered company becomes unconfirmed when employer indexes disagree on its size', async () => {
   const checkedAt = new Date().toISOString();
   const campus = { name: name(0), website: site(0), url: 'https://cd.nccu.edu.tw/company/view/1592', quote: '10-20' };
@@ -260,6 +301,9 @@ test('Durable research admission, paid checkpoints, unknown costs and qualificat
   const oldEnv={OMRADE_API_KEY:'test-never-sent',OMRADE_ENABLED:'true'};
   const oldLoad=pdfRuntime({'server-only':{},'@/lib/prisma':{prisma:db},'@/lib/prospecting/schedule':{invalidateProspectingSchedule(){}},'@/lib/network/access':{features:async()=>({prospects:true}),networkAccount:async()=>({effectivePlan:'business'})}},{process:{env:oldEnv}});
   const oldService=oldLoad<typeof import('../src/lib/prospecting/service')>('src/lib/prospecting/service.ts');
+  const globalUid=await create();
+  await assert.rejects(oldService.createProspectOrder(globalUid,{...body(),country:'GLOBAL',provider:'omrade'}),/Worldwide search requires AI/);
+  assert.equal(await db.prospectingOrder.count({where:{userId:globalUid}}),0);
   for(const submitted of [false,true]){
    const uid=await create(),o=await oldService.createProspectOrder(uid,{...body(),provider:'omrade'});orders.push(o.id);
    if(submitted)await db.prospectingOrder.update({where:{id:o.id},data:{submittedAt:new Date()}});
@@ -282,6 +326,25 @@ test('Durable research admission, paid checkpoints, unknown costs and qualificat
   await db.prospectingOrder.update({where:{id:o.id},data:{leaseToken:null}});
   for(let i=0;i<3;i++)await tick(uid,o.id);
   assert.equal(calls,before+2);assert.equal((await service.getProspectOrder(uid,o.id)).qualifiedCount,5);
+ });
+ await t.test('An ordinary member can submit worldwide research and receive five verified companies in the initial delivery',async()=>{
+  const uid=await create();
+  const snapshot=await service.prospectSnapshot(uid);
+  assert.equal(snapshot.workspace.country,'GLOBAL');
+  const globalBody={...body(),country:'GLOBAL',description:'B2B SaaS companies worldwide'};
+  const order=await service.createProspectOrder(uid,globalBody);orders.push(order.id);
+  const before=calls;
+  for(let i=0;i<3;i++)await tick(uid,order.id);
+  const delivered=await service.getProspectOrder(uid,order.id);
+  assert.equal(delivered.status,'completed');
+  assert.equal(delivered.country,'GLOBAL');
+  assert.equal(delivered.qualifiedCount,5);
+  assert.equal(delivered.usable,5);
+  assert.equal(delivered.tokenFee?.status,'captured');
+  assert.equal(calls,before+2);
+  const saved=await db.prospectingOrder.findUniqueOrThrow({where:{id:order.id}});
+  const audience=saved.audienceRequest as {definition:{countries:string[]}};
+  assert.deepEqual(audience.definition.countries,[]);
  });
  await t.test('Authorization failure before generation costs zero and releases member and platform holds',async()=>{
   countFailure=true;const uid=await create(),o=await service.createProspectOrder(uid,body());orders.push(o.id);const before=calls;
