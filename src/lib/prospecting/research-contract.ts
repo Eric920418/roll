@@ -3,6 +3,8 @@ import { publicWebsite } from "@/lib/validation/prospect-schema";
 import { campusProfile, employeeBounds, socialInnovationProfile } from "./employer-index";
 export const researchProvider = "anthropic_research" as const;
 export const worldwideMarket = "GLOBAL" as const;
+export const regionContainsChannel = (value: string) => /\blinkedin\b|\bthreads(?:\.(?:net|com))?\b|\bfacebook\b|\binstagram\b|\bdiscord\b|\bslack\b|\bstartup communit(?:y|ies)\b|創業社群|新創社群|社群平台/i.test(value.normalize("NFKC"));
+export const regionChannelError = "目標地區請填國家／城市，或留空；LinkedIn、Threads 和新創社群是接觸管道，不是地理位置 / Enter a country or city, or leave the region blank. LinkedIn, Threads and startup communities are outreach channels, not locations.";
 export const researchCriteriaSchema = z.object({
   version: z.literal(1), offering: z.string().trim().min(3).max(600), industry: z.string().trim().min(2).max(300),
   region: z.string().trim().max(200), employeeMin: z.number().int().min(1).max(10000000).nullable(),

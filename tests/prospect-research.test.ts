@@ -83,6 +83,14 @@ test('Worldwide research checks real businesses without imposing an office count
   };
   assert.equal((await mod.groundResearch({ companies: [candidate] }, 'GLOBAL', criteria, pages(), team)).companies[0]?.research?.classification, 'qualified');
 });
+test('Outreach channels are flagged as non-geographic while historical criteria remain readable', () => {
+  const contract = runtime()<typeof import('../src/lib/prospecting/research-contract')>('src/lib/prospecting/research-contract.ts');
+  for (const region of ['Startup communities / linkedin / threads', 'LinkedIn', 'https://www.threads.net', '新創社群', 'Taipei / LinkedIn'])
+    assert(contract.regionContainsChannel(region), region);
+  for (const region of ['', '台北', 'Tokyo', 'California', 'Greater London', 'Southeast Asia'])
+    assert.equal(contract.regionContainsChannel(region), false, region);
+  assert(contract.researchCriteriaSchema.safeParse({ ...criteria, region: 'Startup communities / linkedin / threads' }).success);
+});
 
 test('Y Combinator workforce binds the active profile, visible size and linked official domain', async () => {
   const profile = 'https://www.ycombinator.com/companies/buyer-zero';
@@ -358,6 +366,14 @@ test('Durable research admission, paid checkpoints, unknown costs and qualificat
    const before=calls;await tick(uid,o.id);assert.equal(calls,before);
    const v=await service.getProspectOrder(uid,o.id);assert.equal(v.status,submitted?'reconciling':'failed');assert.equal(v.tokenFee?.status,submitted?'reserved':'released');
   }
+ });
+ await t.test('An outreach channel in the region is rejected before creating an order, budget or token hold',async()=>{
+  const uid=await create(),before=calls;
+  await assert.rejects(service.createProspectOrder(uid,{...body(),criteria:{...criteria,region:'Startup communities / linkedin / threads'}}),/outreach channels, not locations/);
+  assert.equal(await db.prospectingOrder.count({where:{userId:uid}}),0);
+  assert.equal(await db.prospectingWorkspace.count({where:{userId:uid}}),0);
+  assert.equal(await db.tokenReservation.count({where:{userId:uid}}),0);
+  assert.equal(calls,before);
  });
  await t.test('Same request keeps one order and five qualified companies capture once',async()=>{
   const uid=await create(),b=body();const o=await service.createProspectOrder(uid,b);orders.push(o.id);assert.equal((await service.createProspectOrder(uid,b)).id,o.id);

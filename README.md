@@ -1,3 +1,11 @@
+# 公司搜尋地區欄位驗證（2026-12-04）
+
+依使用者截圖追查正式訂單 `bd2d378d-5bd6-424a-9d13-1f1704dcabe7`，對應 `req_011ChgNz5mV4TzW5Dm5Qizhg`。實際條件是台灣、Startups、1–10 人，地區為 `Startup communities / linkedin / threads`，並非先前通過的全球 B2B SaaS、10–50 人。兩輪各評估一家，皆以 `unproven_region` 淘汰，交付零家、20 點已退回，平台帳本 US$0.241813。此結果推翻「一次五家驗收通過就能保證其他條件也有五家」的說法。
+
+介面現在明確區分國家／城市與社群接觸管道，顯示實際選定市場，並提示留空地區仍保留國家限制。地區含 LinkedIn、Threads、新創社群等管道時，前端即時顯示錯誤，下單也會攔截；後端於原單冪等回放後、任何新報價或點數／平台預留前再次拒絕，避免浪費 AI 成本。歷史 criteria 結構保持可讀，不自動改會員已存條件、不將接觸管道移為必須公開證明的資格、不重核或改寫原單結果。本次未新增正式付費搜尋。
+
+驗證涵蓋截圖同款地區值、網址及中英文管道詞、正常城市與留空、舊 criteria 可讀，以及一般會員繞過前端直送 API 也不建立訂單、工作區或點數預留。相關 53 項及完整 `pnpm test` 793 項通過、零失敗／略過，正式建置（含 TypeScript）、範圍 ESLint 與差異格式通過。本次修正輸入驗證，不宣稱「台灣新創、1–10 人」已達五家驗收。
+
 # NOVA 信件垃圾信排查（2026-12-03）
 
 已從登入中的 Resend 核對 `rollgrp.com` 的 DKIM、寄信子網域 `send.rollgrp.com` SPF 與 MX 均為 Verified，公開 DMARC 為 `p=reject; adkim=r; aspf=r`。SPF 位於實際退信子網域，根網域沒有 SPF 不等於本系統未設定 SPF。近期每日提醒寄件者是 `NOVA <reminders@rollgrp.com>`，抽查 Resend ID `01a2396a-c3db-7d4d-94a3-fd025ba9ca8f` 顯示 Delivered。此狀態只代表收件伺服器接受，無法證明進入收件匣。
