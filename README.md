@@ -1,5 +1,19 @@
 # 全球新創 1–10 人驗收（2026-12-05）
 
+已用正式 `6b9a4e7` 與全新普通 NOVA 試用會員權限送出唯一新單 `a8517fa1-c812-4427-b18a-8f0dbba59fca`。實際 API 送出 GLOBAL、Startups、員工 1–10、region 空字串，服務為 Digital accelerator，沒有 SaaS 要求或新增排除條件，沒有管理員或 QA 白名單。台北時間 2026-12-05 00:19:27 至 00:21:49，約 2 分 22 秒完成。第一輪蒐證七十七份資料並評估七家，第一次交付即五家合格且有官方商務入口、零待確認；只用一次付費評估，無付費網搜、第二輪、補單或 API 重核。
+
+| 首次交付公司 | 公開企業頁的團隊人數 | 已核實的官方商務入口 |
+| --- | --- | --- |
+| Fleety | [3 人](https://www.ycombinator.com/companies/fleety) | [ben@usefleety.com](https://usefleety.com/) |
+| Aucert | [2 人](https://www.ycombinator.com/companies/aucert) | [官方 Demo／聯絡表單](https://www.aucert.ai/contact/) |
+| Hickory & Company | [3 人](https://www.ycombinator.com/companies/hickory-and-company) | [info@hickory.co](https://hickory.co/contact) |
+| Mirrors | [2 人](https://www.ycombinator.com/companies/mirrors) | [devs@mirrors.dev](https://mirrors.dev/about) |
+| Marker | [3 人](https://www.ycombinator.com/companies/marker) | [founders@onmarker.com](https://onmarker.com/) |
+
+交付後唯讀重讀五家企業頁，逐筆比對 Active、專用 Team Size 欄位與所連官網，另核對官網產品及聯絡用途。五家 YC 企業頁均刊載 2026 年成立，四個公開信箱皆有有效且非 null MX 的郵件記錄，Aucert 官方表單有回信、公司欄位及 Demo 用途。沒有寄信或提交表單；「能聯絡」表示已核實的公開商務入口，未證明送達或回覆。人數是企業公開刊載值，來源未列員工欄位更新日。首次交付 JSON 指紋未變。
+
+本單平台帳本實支 US$0.091342，會員測試帳號結算 20 點，符合原 US$0.50 目標及 US$3 單筆上限。對帳後本 UTC 月已知支出 US$3.107894、預留及未知費用均為零、可用 US$26.892106，月上限仍為 US$30。本次僅一張正式搜尋單。QA 帳號與暫存登入憑證已清理，原有 38 位會員資料指紋及 32 筆平台費用帳本一致保留。此筆「全球新創、1–10 人」首次五家驗收通過，不推論任意其他條件皆可固定找到五家。
+
 依使用者指定，以全球、Startups、1–10 人、地區留空實測一筆新單；提供的服務維持 Digital accelerator，沒有加入 SaaS 產業要求或社群管道限制。執行前發現即時企業名錄及公開人數欄位只在 SaaS 篩選啟用，補上全球通用新創類別的同一查核流程。名錄中的軟體新創可作為廣義新創的候選子集，產品資格仍按會員原本的 Startups 條件評估，來源只提供明確人數與官網，交付逐家獨立核對。其他產業與單一國家條件沿用原流程。費用目標 US$0.50／筆、硬上限 US$3／筆、每 UTC 月 US$30，不自動補開第二張正式訂單。
 
 新增回歸先在原版重現「Startups 繞過公開員工來源」失敗，接線後相關 54 項與完整 794 項測試通過、零失敗與略過，正式建置（含 TypeScript）、範圍 ESLint 及差異格式通過。即時來源預查十四家公司，十一家的公開員工欄位與官方商務入口可讀；此為正式新單前的預查，不當作首次交付達標證據。
