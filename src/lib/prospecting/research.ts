@@ -591,9 +591,10 @@ export async function researchTick(order: ProspectingOrder, token: string) {
   const accepted = (cp.accepted || []) as PublicProspect[];
   const priorPages = (cp.pages1 || []) as ResearchPage[];
   const useProfiles = order.country === "TW" && (criteria.employeeMin !== null || criteria.employeeMax !== null);
-  const sizeFilteredSaas = (criteria.employeeMin !== null || criteria.employeeMax !== null) && /saas|雲端軟體|軟體即服務/i.test(criteria.industry);
-  const assessmentLimit = sizeFilteredSaas ? sizeFilteredAssessmentLimit : 5;
-  const mixedDiscovery = round === 2 && sizeFilteredSaas;
+  const sizeFilteredCompanies = (criteria.employeeMin !== null || criteria.employeeMax !== null) &&
+    (/saas|雲端軟體|軟體即服務/i.test(criteria.industry) || order.country === worldwideMarket && /^(?:startups?|新創(?:公司|企業)?|初創(?:公司|企業)?)$/i.test(criteria.industry.trim()));
+  const assessmentLimit = sizeFilteredCompanies ? sizeFilteredAssessmentLimit : 5;
+  const mixedDiscovery = round === 2 && sizeFilteredCompanies;
   const previouslyChecked = new Set(mixedDiscovery ? priorPages.map(p => host(p.website)) : []);
   const delivered = new Set(accepted.filter(researchQualified).map(c => host(c.website)));
   const priorAssessments = extracted(cp.raw1);
@@ -610,7 +611,7 @@ export async function researchTick(order: ProspectingOrder, token: string) {
   const excluded = [...definition.exclude_domains, ...accepted.map(c => host(c.website)).filter(d => !followupDomains.has(d)),
     ...[...previouslyChecked].filter(d => !followupDomains.has(d))];
   const checkedUrls = new Set(priorPages.map(p => p.url));
-  const searchCandidates = (content: unknown[], urls: string[]) => researchPool(content, sizeFilteredSaas ? urls.filter(url => !liveEmployerProfile(url)) : urls, excluded).flatMap(c => {
+  const searchCandidates = (content: unknown[], urls: string[]) => researchPool(content, sizeFilteredCompanies ? urls.filter(url => !liveEmployerProfile(url)) : urls, excluded).flatMap(c => {
     if (!followupDomains.has(host(c.urls[0]))) return [c];
     const newUrls = c.urls.filter(url => !checkedUrls.has(url) && new URL(url).pathname !== "/");
     return newUrls.length ? [{ ...c, urls: newUrls }] : [];
@@ -618,7 +619,7 @@ export async function researchTick(order: ProspectingOrder, token: string) {
   if ((phase.startsWith("search") || phase.startsWith("collect")) && !researchEnabled(order.userId)) throw new ProspectingError("AI 搜尋已暫停，不追加付費呼叫 / AI research paused; no further paid calls", 503, "research_paused");
   if (phase.startsWith("search")) {
     let extraProfiles: EmployerObservation[] = [];
-    if (order.country === worldwideMarket && sizeFilteredSaas) {
+    if (order.country === worldwideMarket && sizeFilteredCompanies) {
       const profiles = await worldwideEmployerCandidates(criteria, excluded);
       if (profiles.length) {
         await saveResearchCheckpoint(order.id, token, { [`profiles${round}`]: profiles,
@@ -626,7 +627,7 @@ export async function researchTick(order: ProspectingOrder, token: string) {
         return null;
       }
     }
-    if (useProfiles && sizeFilteredSaas) {
+    if (useProfiles && sizeFilteredCompanies) {
       const snapshots = await Promise.all(taiwanEmployerKeys.map(async key =>
         currentEmployerIndex((await prisma.setting.findUnique({ where: { key } }))?.value)));
       const entries = snapshots.flatMap(snapshot => snapshot?.entries || []);
@@ -662,7 +663,7 @@ export async function researchTick(order: ProspectingOrder, token: string) {
     const location = countryLabel(order.country, "en");
     const localLocation = order.country === "TW" ? "台灣" : location;
     const namedQueries = round === 2 && Array.isArray(cp.queries1) ? cp.queries1 : [];
-    const suggestedQueries = order.country === worldwideMarket && sizeFilteredSaas
+    const suggestedQueries = order.country === worldwideMarket && sizeFilteredCompanies
       ? ['site:ycombinator.com/companies "Team Size" B2B SaaS software', criteria.industry + ' "our team" about subscriptions contact']
       : mixedDiscovery
       ? ["台灣 SaaS 新創 自有產品 雲端 訂閱 試用 企業 官網", followupDomains.size
@@ -696,7 +697,7 @@ Avoid making the first search so restrictive that it requires the exact employee
         round,
         missing: cp.rejections || null,
       }) }],
-      tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 2, blocked_domains: sizeFilteredSaas
+      tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 2, blocked_domains: sizeFilteredCompanies
         ? researchDirectoryDomains.filter(domain => domain !== "cd.nccu.edu.tw" && domain !== "taiwanjobs.gov.tw") : researchDirectoryDomains }, shortlist],
       tool_choice: { type: "auto", disable_parallel_tool_use: true },
     });
@@ -717,12 +718,12 @@ Avoid making the first search so restrictive that it requires the exact employee
   }
   if (phase.startsWith("collect")) {
     const urls = cp[`urls${round}`] as string[] || [];
-    const candidates = searchCandidates(cp.calls?.[`search${round}`]?.content || [], urls).slice(0, sizeFilteredSaas ? candidatesPerRound : 10);
+    const candidates = searchCandidates(cp.calls?.[`search${round}`]?.content || [], urls).slice(0, sizeFilteredCompanies ? candidatesPerRound : 10);
     const storedPages = cp[`pages${round}`] as ResearchPage[] | undefined;
     const profiles = (cp[`profiles${round}`] || []) as Partial<EmployerObservation>[];
     const available = new Map<string, EmployerObservation>();
     if (!storedPages?.length) {
-      const profileUrls = sizeFilteredSaas ? [...new Set(urls.map(liveEmployerProfile).filter(url => url !== null))]
+      const profileUrls = sizeFilteredCompanies ? [...new Set(urls.map(liveEmployerProfile).filter(url => url !== null))]
         .filter(url => !profiles.some(p => p.url === url)).slice(0, order.country === worldwideMarket ? candidatesPerRound : supplementalWebSlots) : [];
       const observedProfiles = (await Promise.all(profileUrls.map(async url => {
         const page = await readPublicPage(url, new URL(url).origin);
@@ -758,7 +759,7 @@ Avoid making the first search so restrictive that it requires the exact employee
     const combined = available.size
       ? [...directoryCandidates.slice(0, candidatesPerRound - webCount), ...prioritizedWeb].slice(0, candidatesPerRound)
       : candidates;
-    const pages = storedPages?.length ? storedPages : await collectPages(combined, [...available.keys(), ...urls], excluded, available, sizeFilteredSaas);
+    const pages = storedPages?.length ? storedPages : await collectPages(combined, [...available.keys(), ...urls], excluded, available, sizeFilteredCompanies);
     if (!storedPages?.length && followupDomains.size) {
       const newSites = new Map(pages.map(p => [host(p.website), p.website]));
       const seen = new Set(pages.map(p => p.url));
@@ -805,7 +806,7 @@ Avoid making the first search so restrictive that it requires the exact employee
   const enough = eligible.length >= 5;
   const latest = await prisma.prospectingResearchSpend.findUniqueOrThrow({ where: { orderId: order.id } });
   if (round === 1 && !enough) {
-    if (sizeFilteredSaas && latest.costMicros + researchExtractionReserve <= researchOrderCap) {
+    if (sizeFilteredCompanies && latest.costMicros + researchExtractionReserve <= researchOrderCap) {
       const assessed = new Set(priorAssessments.map(company => host(company.website)));
       const unassessed = [...new Set(priorPages.filter(page => employerProfile(page.url) &&
         !assessed.has(host(page.website)) && !definition.exclude_domains.some(domain =>

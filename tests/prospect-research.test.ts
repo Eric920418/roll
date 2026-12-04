@@ -163,6 +163,28 @@ test('Worldwide SaaS uses the actual public roster before spending on search and
   assert.equal(profiles.length, 5);
   assert(profiles.every(p => p.url.startsWith('https://www.ycombinator.com/companies/buyer-') && p.website !== site(0)));
 });
+test('Worldwide startups with 1-10 people use workforce discovery without rewriting the buyer industry to SaaS', async () => {
+  const startupCriteria = { ...criteria, offering: 'Digital accelerator', industry: 'Startups', employeeMin: 1, employeeMax: 10, region: '' };
+  let saved: Partial<ResearchCheckpoint> = {};
+  const research = runtime({
+    './contact': { readPublicPage: async (url: string) => ({ url, html: startupRosterHtml(1,
+      Array.from({ length: 6 }, (_, i) => ({ ...startupRosterCompany(i), team_size: i + 1 })), 1) }) },
+    './research-budget': {
+      researchCheckpoint: async () => ({ row: { state: 'running' }, checkpoint: { phase: 'search1' } }),
+      saveResearchCheckpoint: async (_id: string, _token: string, patch: Partial<ResearchCheckpoint>) => { saved = patch; },
+      paidResearchCall: async () => { throw Error('Broad startup criteria bypassed the public workforce source'); },
+    },
+  })<typeof import('../src/lib/prospecting/research')>('src/lib/prospecting/research.ts');
+  const order = { id: 'global-startups-order', userId: 'ordinary-member', country: 'GLOBAL',
+    audienceRequest: { criteria: startupCriteria, definition: { exclude_domains: [new URL(site(0)).hostname] } },
+  } as unknown as ProspectingOrder;
+  assert.equal(await research.researchTick(order, 'lease'), null);
+  assert.equal(saved.phase, 'collect1');
+  const profiles = saved.profiles1 as { quote: string; website: string }[];
+  assert.equal(profiles.length, 5);
+  assert(profiles.every(p => Number(p.quote.split(' ')[0]) <= 10 && p.website !== site(0)));
+  assert.equal(order.audienceRequest && (order.audienceRequest as { criteria: ResearchCriteria }).criteria.industry, 'Startups');
+});
 test('An independently discovered company becomes unconfirmed when employer indexes disagree on its size', async () => {
   const checkedAt = new Date().toISOString();
   const campus = { name: name(0), website: site(0), url: 'https://cd.nccu.edu.tw/company/view/1592', quote: '10-20' };
