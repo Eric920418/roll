@@ -6,6 +6,8 @@
 
 驗證涵蓋截圖同款地區值、網址及中英文管道詞、正常城市與留空、舊 criteria 可讀，以及一般會員繞過前端直送 API 也不建立訂單、工作區或點數預留。相關 53 項及完整 `pnpm test` 793 項通過、零失敗／略過，正式建置（含 TypeScript）、範圍 ESLint 與差異格式通過。本次修正輸入驗證，不宣稱「台灣新創、1–10 人」已達五家驗收。
 
+`1392f03` 已在正式網域部署 READY。以全新普通 NOVA 試用會員權限，原樣提交上述錯誤地區與台灣、1–10 人條件，正式 API 回應 HTTP 400／`invalid_geographic_region` 及完整修正說明；該帳號搜尋訂單、搜尋工作區與點數預留均為零，未呼叫付費 AI。另唯讀核對原單的搜尋費用紀錄為 amount 20／released。測試帳號清理後，原有 38 位會員資料指紋及 29 筆平台費用帳本保持一致。
+
 # NOVA 信件垃圾信排查（2026-12-03）
 
 已從登入中的 Resend 核對 `rollgrp.com` 的 DKIM、寄信子網域 `send.rollgrp.com` SPF 與 MX 均為 Verified，公開 DMARC 為 `p=reject; adkim=r; aspf=r`。SPF 位於實際退信子網域，根網域沒有 SPF 不等於本系統未設定 SPF。近期每日提醒寄件者是 `NOVA <reminders@rollgrp.com>`，抽查 Resend ID `01a2396a-c3db-7d4d-94a3-fd025ba9ca8f` 顯示 Delivered。此狀態只代表收件伺服器接受，無法證明進入收件匣。
