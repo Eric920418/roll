@@ -18,7 +18,7 @@ export function validTimeZone(value: string) {
 }
 // Pick the next local calendar day occurrence. Spring gaps use the first available
 // local minute after the selected time; fall overlaps send once, at the first occurrence.
-export function nextReminderAt(time: string, timeZone: string, now = new Date()): Date {
+function nextLocalReminderAt(time: string, timeZone: string, now: Date, days: number): Date {
   if (!validReminderTime(time) || !validTimeZone(timeZone)) throw new Error("無效提醒時間或時區 / Invalid reminder time or time zone");
   const format = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const local = (date: Date) => {
@@ -26,14 +26,18 @@ export function nextReminderAt(time: string, timeZone: string, now = new Date())
     return { day: `${p("year")}-${p("month")}-${p("day")}`, time: `${p("hour")}:${p("minute")}` };
   };
   const current = local(now);
-  const targetDay = current.time < time ? current.day : new Date(Date.parse(`${current.day}T12:00:00Z`) + 86400000).toISOString().slice(0, 10);
-  const start = Math.floor(now.getTime() / 60000) * 60000 + 60000;
+  const offset = days || (current.time < time ? 0 : 1);
+  const targetDay = new Date(Date.parse(`${current.day}T12:00:00Z`) + offset * 86400000).toISOString().slice(0, 10);
+  const start = Math.max(Math.floor(now.getTime() / 60000) * 60000 + 60000, Date.parse(`${targetDay}T00:00:00Z`) - 15 * 3600000);
   for (let minute = 0; minute < 60 * 50; minute++) {
     const candidate = new Date(start + minute * 60000), wall = local(candidate);
     if (wall.day === targetDay && wall.time >= time) return candidate;
   }
   throw new Error("無法計算下一次提醒 / Could not schedule the next reminder");
 }
+export const nextReminderAt = (time: string, timeZone: string, now = new Date()) => nextLocalReminderAt(time, timeZone, now, 0);
+export const nextRewardReminderAt = (time: string, timeZone: string, now = new Date()) => nextLocalReminderAt(time, timeZone, now, 7);
+
 export function validQuizAnswers(selected: { id: string; options: unknown[] }[], answers: { questionId: string; choice: number }[]): boolean {
   return selected.length > 0 && answers.length === selected.length && new Set(answers.map(a => a.questionId)).size === selected.length && selected.every(q => answers.some(a => a.questionId === q.id && Number.isInteger(a.choice) && a.choice >= 0 && a.choice < q.options.length));
 }

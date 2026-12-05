@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { getBetaAccess } from "@/lib/auth/account";
 import { toPlanKey } from "@/lib/billing/plans";
 import { getEffectivePlan } from "@/lib/billing/gate";
-import { rewardKeys, nextReminderAt, validReminderTime, validTimeZone } from "./policy";
+import { rewardKeys, nextRewardReminderAt, validReminderTime, validTimeZone } from "./policy";
 import { rewardTransaction, rewardOpportunities, RewardError } from "./service";
 
 export const reminderSchema = z.object({ enabled: z.boolean(), time: z.string().refine(validReminderTime, "時間必須為每 15 分鐘的選項 / Select a 15-minute time slot"), timeZone: z.string().max(100).refine(validTimeZone, "無效時區 / Invalid time zone"), locale: z.enum(["en", "zh-tw"]) }).strict();
@@ -17,7 +17,7 @@ export async function saveReminder(userId: string, input: z.infer<typeof reminde
     const previous = await tx.rewardReminder.findUnique({ where: { userId } });
     if (previous?.enabled && !input.enabled) await tx.rewardEntry.createMany({ data: [{ userId, eventKey: `unsubscribe:${previous.tokenVersion}`, kind: "unsubscribe", points: 0, dayKey: rewardKeys(now).day }], skipDuplicates: true });
     await tx.rewardDelivery.updateMany({ where: { userId, status: { in: ["pending", "processing"] } }, data: { status: "cancelled", leaseToken: null, leaseUntil: null } });
-    const data = { ...input, tokenVersion: randomUUID(), nextSendAt: input.enabled ? nextReminderAt(input.time, input.timeZone, now) : null };
+    const data = { ...input, tokenVersion: randomUUID(), nextSendAt: input.enabled ? nextRewardReminderAt(input.time, input.timeZone, now) : null };
     await tx.rewardReminder.upsert({ where: { userId }, create: { userId, ...data }, update: data });
   });
 }
@@ -55,12 +55,12 @@ export function emailPayload(to: string, userId: string, version: string, locale
   const cta = new URL(`${prefix}${href}`, origin).href;
   const unsubscribe = new URL(`${prefix}/rewards/unsubscribe?token=${encodeURIComponent(token)}`, origin).href;
   const oneClick = new URL(`/api/rewards/unsubscribe?token=${encodeURIComponent(token)}`, origin).href;
-  const label = zh ? { visit: "每日回訪首頁", profile: "完善公司資料", quiz: "完成本期知識測驗", action: "完成下一項行動" }[kind] : { visit: "Return to Home", profile: "Complete your company profile", quiz: "Complete this period’s quiz", action: "Complete your next action" }[kind];
-  const subject = zh ? "NOVA AI：今天的一小步，累積下一個獎勵" : "NOVA AI: one useful step towards your next reward";
-  const text = `${label} · +${points} ${zh ? "積分" : "points"}\n${cta}\n${zh ? "退訂每日提醒" : "Unsubscribe from daily reminders"}: ${unsubscribe}`;
+  const label = zh ? { visit: "本週回訪首頁", profile: "完善公司資料", quiz: "完成本期知識測驗", action: "完成下一項行動" }[kind] : { visit: "Return to Home", profile: "Complete your company profile", quiz: "Complete this period’s quiz", action: "Complete your next action" }[kind];
+  const subject = zh ? "NOVA AI：本週的一小步，累積下一個獎勵" : "NOVA AI: your weekly step towards your next reward";
+  const text = `${label} · +${points} ${zh ? "積分" : "points"}\n${cta}\n${zh ? "退訂每週提醒" : "Unsubscribe from weekly reminders"}: ${unsubscribe}`;
   return {
     from: process.env.RESEND_FROM_EMAIL!, to: [to], subject, text,
-    html: `<div style="font-family:sans-serif;max-width:520px;margin:auto;color:#111;background:#fff;padding:32px"><img src="${escape(new URL("/nova/logo-metal.png", origin).href)}" width="240" height="46" alt="NOVA AI" style="display:block;width:240px;max-width:100%;height:auto;margin-bottom:28px" /><h1>${escape(label)}</h1><p>+${points} ${zh ? "積分，每一步都算數。" : "points. Every useful step counts."}</p><p><a style="display:inline-block;background:#000;color:white;padding:14px 24px;border-radius:12px" href="${escape(cta)}">${zh ? "回到 NOVA AI" : "Return to NOVA AI"}</a></p><hr><a href="${escape(unsubscribe)}">${zh ? "退訂每日提醒" : "Unsubscribe from daily reminders"}</a></div>`,
+    html: `<div style="font-family:sans-serif;max-width:520px;margin:auto;color:#111;background:#fff;padding:32px"><img src="${escape(new URL("/nova/logo-metal.png", origin).href)}" width="240" height="46" alt="NOVA AI" style="display:block;width:240px;max-width:100%;height:auto;margin-bottom:28px" /><h1>${escape(label)}</h1><p>+${points} ${zh ? "積分，每一步都算數。" : "points. Every useful step counts."}</p><p><a style="display:inline-block;background:#000;color:white;padding:14px 24px;border-radius:12px" href="${escape(cta)}">${zh ? "回到 NOVA AI" : "Return to NOVA AI"}</a></p><hr><a href="${escape(unsubscribe)}">${zh ? "退訂每週提醒" : "Unsubscribe from weekly reminders"}</a></div>`,
     headers: { "List-Unsubscribe": `<${oneClick}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
   };
 }
@@ -83,7 +83,13 @@ export async function runRewardReminders(now = new Date(), budgetMs = 250000) {
   const scheduled = await prisma.rewardReminder.findMany({ where: { enabled: true, nextSendAt: { lte: now } }, orderBy: { nextSendAt: "asc" }, take: 100 });
   for (const reminder of scheduled) {
     await rewardTransaction(async tx => {
-      const moved = await tx.rewardReminder.updateMany({ where: { userId: reminder.userId, enabled: true, nextSendAt: reminder.nextSendAt, tokenVersion: reminder.tokenVersion }, data: { nextSendAt: nextReminderAt(reminder.time, reminder.timeZone, now) } });
+      const last = await tx.rewardDelivery.findFirst({ where: { userId: reminder.userId, status: "accepted", acceptedAt: { not: null } }, orderBy: { acceptedAt: "desc" } });
+      const earliest = last?.acceptedAt ? nextRewardReminderAt(reminder.time, reminder.timeZone, last.acceptedAt) : null;
+      if (earliest && earliest > now) {
+        await tx.rewardReminder.updateMany({ where: { userId: reminder.userId, enabled: true, nextSendAt: reminder.nextSendAt, tokenVersion: reminder.tokenVersion }, data: { nextSendAt: earliest } });
+        return;
+      }
+      const moved = await tx.rewardReminder.updateMany({ where: { userId: reminder.userId, enabled: true, nextSendAt: reminder.nextSendAt, tokenVersion: reminder.tokenVersion }, data: { nextSendAt: nextRewardReminderAt(reminder.time, reminder.timeZone, now) } });
       if (!moved.count) return;
       const scheduledAt = reminder.nextSendAt!;
       await tx.rewardDelivery.createMany({ data: [{ userId: reminder.userId, dayKey: rewardKeys(scheduledAt).day, scheduledAt, reminderVersion: reminder.tokenVersion, nextAttemptAt: now }], skipDuplicates: true });
@@ -108,6 +114,10 @@ export async function runRewardReminders(now = new Date(), budgetMs = 250000) {
         prisma.rewardEntry.count({ where: { userId: delivery.userId, dayKey: delivery.dayKey, kind: { in: ["action", "quiz", "profile"] }, points: { gt: 0 } } }),
       ]);
       if (!user || !reminder?.enabled || completed || reminder.tokenVersion !== delivery.reminderVersion) {
+        await finish({ status: "skipped" }); result.skipped++; continue;
+      }
+      const last = await prisma.rewardDelivery.findFirst({ where: { userId: user.id, status: "accepted", acceptedAt: { not: null } }, orderBy: { acceptedAt: "desc" } });
+      if (last?.acceptedAt && nextRewardReminderAt(reminder.time, reminder.timeZone, last.acceptedAt) > now) {
         await finish({ status: "skipped" }); result.skipped++; continue;
       }
       const { opportunities } = await rewardOpportunities(user.id, getEffectivePlan({ ...user, plan: toPlanKey(user.plan), trialPlan: user.trialPlan ? toPlanKey(user.trialPlan) : null, betaAccess }) !== "free", user.createdAt, user.profile, now);

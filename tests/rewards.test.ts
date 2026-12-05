@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { completeRewardProfile, nextReminderAt, rewardKeys, validQuizAnswers, validReminderTime, validTimeZone } from "../src/lib/rewards/policy";
+import { completeRewardProfile, nextReminderAt, nextRewardReminderAt, rewardKeys, validQuizAnswers, validReminderTime, validTimeZone } from "../src/lib/rewards/policy";
 import en from "../messages/en.json";
 import zh from "../messages/zh-tw.json";
 
@@ -29,6 +29,13 @@ test("Reminder schedule supports local time, quarter-hour offsets and DST spring
   const first = nextReminderAt("01:30", "America/New_York", new Date("2026-11-01T04:00:00Z"));
   assert.equal(first.toISOString(), "2026-11-01T05:30:00.000Z");
   assert.equal(nextReminderAt("01:30", "America/New_York", first).toISOString(), "2026-11-02T06:30:00.000Z");
+});
+test("Return reminders advance seven local calendar days across DST and year boundaries", () => {
+  assert.equal(nextRewardReminderAt('09:00','Asia/Taipei',new Date('2026-12-04T16:30:00Z')).toISOString(),'2026-12-12T01:00:00.000Z');
+  assert.equal(nextRewardReminderAt('09:00','Asia/Taipei',new Date('2026-12-28T02:00:00Z')).toISOString(),'2027-01-04T01:00:00.000Z');
+  assert.equal(nextRewardReminderAt('02:30','America/New_York',new Date('2026-03-01T07:30:00Z')).toISOString(),'2026-03-08T07:00:00.000Z');
+  assert.equal(nextRewardReminderAt('01:30','America/New_York',new Date('2026-10-25T05:30:00Z')).toISOString(),'2026-11-01T05:30:00.000Z');
+  assert.match(en.Rewards.reminderOptIn,/weekly/);assert.match(zh.Rewards.reminderOptIn,/每週/);
 });
 test("Reward translations expose matching behaviors and explicitly distinguish accepted from delivered", () => {
   assert.deepEqual(Object.keys(en.Rewards).sort(), Object.keys(zh.Rewards).sort());

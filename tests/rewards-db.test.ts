@@ -133,7 +133,20 @@ test("Rewards integration in isolated PostgreSQL", { skip: !connectionString }, 
         await reminders.unsubscribeReminder(token);await reminders.unsubscribeReminder(token);assert(!(await db.rewardReminder.findUniqueOrThrow({where:{userId:u.id}})).enabled);
         await reminders.saveReminder(u.id,{enabled:true,time:"09:00",timeZone:"Asia/Taipei",locale:"en"},now);await assert.rejects(reminders.unsubscribeReminder(token),/失效/);
       });
-      await t.test("Task reminders remain available after a visit; no pending task falls back to daily return",async()=>{
+      await t.test("Legacy daily schedules and queued reminders cannot send again within the weekly interval",async()=>{
+        const u=await user(),now=new Date();await schedule(u.id,now);await reminders.runRewardReminders(now);
+        const accepted=await db.rewardDelivery.findFirstOrThrow({where:{userId:u.id,status:'accepted'}});
+        const settings=await db.rewardReminder.findUniqueOrThrow({where:{userId:u.id}});
+        assert(settings.nextSendAt!>new Date(now.getTime()+6*86400000));
+        const tomorrow=new Date(now.getTime()+86400000),before=calls;
+        await db.rewardReminder.update({where:{userId:u.id},data:{nextSendAt:tomorrow}});
+        const legacy=await db.rewardDelivery.create({data:{userId:u.id,dayKey:policy.rewardKeys(tomorrow).day,scheduledAt:tomorrow,reminderVersion:settings.tokenVersion,nextAttemptAt:tomorrow}});
+        await reminders.runRewardReminders(tomorrow);assert.equal(calls,before);
+        assert.equal((await db.rewardDelivery.findUniqueOrThrow({where:{id:legacy.id}})).status,'skipped');
+        assert.equal((await db.rewardReminder.findUniqueOrThrow({where:{userId:u.id}})).nextSendAt!.toISOString(),policy.nextRewardReminderAt(settings.time,settings.timeZone,accepted.acceptedAt!).toISOString());
+        await db.rewardReminder.update({where:{userId:u.id},data:{enabled:false,nextSendAt:null}});
+      });
+      await t.test("Task reminders remain available after a visit; no pending task falls back to weekly return",async()=>{
         const now=new Date(),completed=await user(),visited=await user();await award(completed.id,"quiz","0");await service.claimVisit(visited.id);await schedule(completed.id,now);await schedule(visited.id,now);
         const before=calls;await reminders.runRewardReminders(now);assert.equal(calls-before,1);assert.equal((await db.rewardDelivery.findFirstOrThrow({where:{userId:completed.id}})).status,"skipped");
         const empty=await user();await schedule(empty.id,now);opportunities=[];const baseline=calls;await reminders.runRewardReminders(now);assert.equal(calls,baseline+1);const home=await db.rewardDelivery.findFirstOrThrow({where:{userId:empty.id}});assert.equal(home.status,"accepted");assert.equal(home.opportunityKind,"visit");assert.match(JSON.stringify(home.payload),/Return to Home/);assert.match(JSON.stringify(home.payload),/dashboard/);opportunities=[{kind:"profile",href:"/dashboard/profile",points:50}];
