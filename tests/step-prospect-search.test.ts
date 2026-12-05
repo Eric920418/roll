@@ -33,7 +33,7 @@ function harness(locale: string, stepContext?: SearchProps['stepContext'], stora
   function render() { cursor = 0; const nodes: Node[] = []; function visit(value: React.ReactNode) { React.Children.forEach(value, child => { if (React.isValidElement<{ children?: React.ReactNode }>(child)) { nodes.push(child as Node); visit(child.props.children); } }); } visit(Search({ userId: 'owner', planId: 'plan', compact: true, stepContext: context })); return nodes; }
   function find(type: unknown) { const node = render().find(n => n.type === type); assert(node); return node.props; }
   async function settle() { for (let i = 0; i < 8; i++) { render(); effects.splice(0).forEach(fn => fn()); timers.splice(0).forEach(fn => fn()); await Promise.resolve(); } }
-  return { render, settle, posts, storage, orders: server.orders, refresh: () => browserWindow.dispatchEvent(new Event('focus')), setOutcome: (pending: FixtureOrder | null, failure: FixtureFailure | null) => { server.pending = pending; server.failure = failure; }, context: (value: SearchProps['stepContext']) => { context = value; }, fail: (value: boolean) => { fail = value; }, country: () => find('CountrySelect').value,
+  return { render, settle, posts, storage, orders: server.orders, refresh: () => browserWindow.dispatchEvent(new Event('focus')), setOutcome: (pending: FixtureOrder | null, failure: FixtureFailure | null) => { server.pending = pending; server.failure = failure; }, context: (value: SearchProps['stepContext']) => { context = value; }, fail: (value: boolean) => { fail = value; }, country: () => render().find(n => n.props['data-market-code'])?.props['data-market-code'] || find('CountrySelect').value,
     description: () => find('textarea').value,
     editCountry: (value: string) => (find('CountrySelect').onChange as (value: string) => void)(value),
     editDescription: (value: string) => (find('textarea').onChange as (e: { target: { value: string } }) => void)({ target: { value } }),
@@ -75,9 +75,8 @@ test('Step search excludes previous markets and conditions, isolates drafts, and
     const table = h.render().find(n => n.type === 'table'); assert(table);
     const text = JSON.stringify(table.props.children); assert.match(text, /Matching Japan company/); assert.doesNotMatch(text, /Old Taiwan company|Wrong Japan conditions/);
     h.editDescription('Manually refined Japan buyers'); await h.settle();
-    h.editCountry('TW'); h.submit(); await h.settle(); assert.equal(h.posts.length, 0);
-    assert.match(JSON.stringify(h.render()), /search country must match|搜尋國家須與本步市場一致/);
-    h.editCountry('JP'); h.fail(true); h.submit(); await h.settle();
+    assert(!h.render().some(n => n.type === 'CountrySelect'), 'The task country must not require a second selection');
+    h.fail(true); h.submit(); await h.settle();
     assert.match(JSON.stringify(h.render()), /HTTP 503/); assert.match(JSON.stringify(h.render()), /trace-search/);
     const retry = harness(locale, context, storage); await retry.settle();
     assert.equal(retry.description(), 'Manually refined Japan buyers'); retry.submit(); await retry.settle();
@@ -135,4 +134,20 @@ test('A failed search drops out of history while its current refund remains visi
   reopened.setOutcome(null, failure);
   await reopened.settle();
   assert.doesNotMatch(JSON.stringify(reopened.render()), /safe-trace|Failed \/ not accepted/);
+});
+
+
+test('Task country overrides an old search draft and follows form changes without losing buyer edits', async () => {
+  for (const locale of ['en', 'zh-tw']) {
+    const storage = new Map([['nova:prospects:owner:plan:05-2', JSON.stringify({ country: 'TW', description: 'Retained buyer edits', count: 5 })]]);
+    const h = harness(locale, { step: '05-2', market: 'Japan', description: target }, storage);
+    await h.settle();
+    assert.equal(h.country(), 'JP'); assert.equal(h.description(), 'Retained buyer edits');
+    assert(!h.render().some(n => n.type === 'CountrySelect'));
+    h.submit(); await h.settle(); assert.equal(h.posts[0].country, 'JP');
+    h.context({ step: '05-2', market: 'GLOBAL', description: target }); await h.settle();
+    assert.equal(h.country(), 'GLOBAL'); assert.equal(h.description(), 'Retained buyer edits');
+    h.submit(); await h.settle(); assert.equal(h.posts[1].country, 'GLOBAL');
+    assert.notEqual(h.posts[0].requestId, h.posts[1].requestId);
+  }
 });
