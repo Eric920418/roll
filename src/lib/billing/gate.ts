@@ -130,7 +130,7 @@ export function getEffectivePlan(
 /** True paid/legacy entitlement, separate from the new discovery trial. */
 export function getPaidPlan(account: BillingAccount | null, now = new Date()): PlanKey {
   if (!account) return "free";
-  if (account.betaAccess === true && !account.rollonMember && account.trialPolicy !== "interviews-3-v1") return "enterprise";
+  if (account.betaAccess === true && !account.rollonMember && !new Set(["interviews-3-v1", "spark-14d-v1"]).has(account.trialPolicy || "")) return "enterprise";
   const original = paidPlan(account, now);
   const reward = (account.referralMonthPlan === "pro" || account.referralMonthPlan === "business") && account.referralMonthStartsAt && account.referralMonthStartsAt <= now && account.referralMonthEndsAt && account.referralMonthEndsAt > now ? account.referralMonthPlan : "free";
   const paid = PLAN_RANK[reward] > PLAN_RANK[original] ? reward : original;

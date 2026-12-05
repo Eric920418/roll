@@ -29,8 +29,8 @@ function loader(mocks: Record<string, unknown>) {
 const diagnosis = { companyStage: "MVP", stageReason: "A working prototype is ready", stageConfidence: 70, bottleneckGroup: "Sales", bottleneckCode: "no_icp", bottleneckReason: "Your answers describe unclear target buyers", bottleneckConfidence: 60 };
 const input = () => ({ requestId: randomUUID(), locale: "en" as const, answers: DIAGNOSTIC_QUESTIONS.en.map(question => ({ question, answer: "We have an MVP and want to validate our first paying customers." })) });
 
-test("Free plan keeps the 14-day / three-company entitlement and bilingual signup copy", () => {
-  assert(planContent(false).free.features.some(v => v.includes("14-day / 3-company")));
+test("Free signup advertises the SPARK starter trial and bilingual signup copy", () => {
+  assert(planContent(false).free.features.some(v => v.includes("14-day SPARK trial")));
   for (const locale of ["en", "zh-tw"]) {
     const copy = JSON.parse(readFileSync(`messages/${locale}.json`, "utf8"));
     assert.match(copy.Auth.company.website, /optional|選填/);
@@ -180,4 +180,95 @@ test("Trial setup is private, bounded, cached, explicitly confirmed and cannot g
       assert.deepEqual((await service.getDiscoverySnapshot(uid)).setup?.answers, opening);
     });
   } finally { await db.rateCounter.deleteMany({ where: { OR: ids.map(id => ({ key: { contains: id } })) } }); await db.user.deleteMany({ where: { id: { in: ids } } }); await db.$disconnect(); }
+});
+
+// A signup trial must reach the same first-roadmap path as an eligible member,
+// without an administrator upgrading it to Business or manually issuing credits.
+test("SPARK signup trial grants bounded roadmap access without beta escalation or renewal on login", async () => {
+  const { pdfRuntime } = await import('./helpers/pdf-runtime');
+  const saved = process.env.STARTER_SPARK_TRIAL_ENABLED;
+  try {
+    process.env.STARTER_SPARK_TRIAL_ENABLED = 'true';
+    const load = pdfRuntime({ 'server-only': {}, '@/lib/auth/account': {} }, { process });
+    const policy = load<typeof import('../src/lib/discovery/policy')>('src/lib/discovery/policy.ts');
+    const gate = load<typeof import('../src/lib/billing/gate')>('src/lib/billing/gate.ts');
+    const now = new Date('2026-12-05T04:00:00Z'), grant = policy.newDiscoveryTrial(now);
+    assert.equal(grant.trialPolicy, 'spark-14d-v1');
+    const account = { ...grant, plan: 'free' as const, trialPlan: grant.trialPlan as 'pro', betaAccess: true, subscriptionStatus: null, paypalSubscriptionId: null, currentPeriodEnd: null, planUpdatedAt: null };
+    assert.equal(gate.getEffectivePlan(account, now), 'pro');
+    assert.equal(gate.getPaidPlan(account, now), 'free');
+    assert.equal(gate.getEffectivePlan(account, new Date(+now - 1)), 'free');
+    assert.equal(gate.getEffectivePlan(account, new Date(+now + 14 * 86400000)), 'free');
+    assert.equal(grant.trialEndsAt!.getTime() - now.getTime(), 14 * 86400000);
+    assert.equal(policy.isDiscoveryMember(account), false);
+  } finally { if (saved === undefined) delete process.env.STARTER_SPARK_TRIAL_ENABLED; else process.env.STARTER_SPARK_TRIAL_ENABLED = saved; }
+});
+
+test("Email and Google signup can create the first roadmap on SPARK without admin or credit top-ups", { skip: !process.env.ROLL_REWARDS_TEST_DATABASE_URL }, async () => {
+  const { pdfRuntime } = await import('./helpers/pdf-runtime');
+  const url = new URL(process.env.ROLL_REWARDS_TEST_DATABASE_URL!);
+  assert(['localhost', '127.0.0.1'].includes(url.hostname) && url.pathname.startsWith('/roll_rewards_qa'));
+  const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: url.href, max: 4 }) });
+  const ids: string[] = []; let uid: string | null = null;
+  const environment = { ...process.env, STARTER_SPARK_TRIAL_ENABLED: 'true', MEMBER_NETWORK_ENABLED: 'false', BILLING_REQUIRE_EXPLICIT_ENTITLEMENT: 'true' };
+  const account = async () => uid ? { ...await db.user.findUniqueOrThrow({ where: { id: uid }, include: { profile: true } }), betaAccess: true } : null;
+  const google = { sub: randomUUID(), email: `starter-google-${randomUUID()}@example.invalid`, emailVerified: true, firstName: 'QA', lastName: 'Starter', picture: null };
+  let diagnoses = 0;
+  const load = pdfRuntime({
+    'server-only': {}, '@/lib/prisma': { prisma: db }, '@/lib/auth/account': { getCurrentAccount: account },
+    '@/lib/auth/guard': { getUserSession: async () => uid ? { uid } : null },
+    '@/lib/auth/password': { hashPassword: async () => 'isolated-test-hash' },
+    '@/lib/auth/session': { createUserSession: async () => 'isolated-test-session', USER_SESSION_COOKIE: 'nova-test', SESSION_MAX_AGE: 3600 },
+    '@/lib/auth/google': { exchangeCodeForProfile: async () => google, localePrefixFromNext: () => '' },
+    '@/lib/referrals/registration': { registerWithReferral: async (data: Parameters<typeof db.user.create>[0]['data']) => { const row = await db.user.create({ data }); ids.push(row.id); return row; } },
+    '@/lib/security/http': { browserMutationGuard: () => null },
+    '@/lib/rate-limit': { checkRateLimit: async () => ({ ok: true }), clientIp: () => '127.0.0.1', DAY_MS: 86400000, MINUTE_MS: 60000 },
+    '@/lib/action-plan/ai': { diagnoseActionPlan: async () => { diagnoses++; return { status: 'ready', diagnosis }; } },
+    '@/lib/quiz/result': { getLatestQuizResult: async () => null },
+    '@/lib/icp/worksheet-service': { getWorksheetPlanContext: async () => null },
+    '@/lib/ai/allowance': { reserveAiUsage: () => { throw Error('First roadmap must not require a manual credit grant'); } },
+    '@/lib/api': { ok: (data: unknown, status = 200) => createRequire(import.meta.url)("next/server").NextResponse.json({ data }, { status }), fail: (error: string, status = 400) => Response.json({ error }, { status }), unauthorized: () => Response.json({}, { status: 401 }), failFromError: (error: Error) => Response.json({ error: error.message }, { status: 500 }) },
+  }, { process: { ...process, env: environment }, crypto: { randomUUID } });
+  const signup = load<typeof import('../src/app/api/auth/signup/route')>('src/app/api/auth/signup/route.ts');
+  const oauth = load<typeof import('../src/app/api/auth/google/callback/route')>('src/app/api/auth/google/callback/route.ts');
+  const gate = load<typeof import('../src/lib/billing/gate')>('src/lib/billing/gate.ts');
+  const diagnose = load<typeof import('../src/app/api/action-plans/diagnose/route')>('src/app/api/action-plans/diagnose/route.ts');
+  const generate = load<typeof import('../src/app/api/action-plans/generate/route')>('src/app/api/action-plans/generate/route.ts');
+  const flow = load<typeof import('../src/app/api/action-plans/flow/route')>('src/app/api/action-plans/flow/route.ts');
+  const body = { locale: 'en', answers: [], personalization: { payingCustomers: '1-5', interviews: 'none', channel: 'referrals', weeklyTime: '3to8', goal: 'validate' }, messages: [], requestId: randomUUID() };
+  try {
+    const email = `starter-email-${randomUUID()}@example.invalid`;
+    const result = await signup.POST({ json: async () => ({ email, password: 'Synthetic-password-123', firstName: 'QA' }) } as never);
+    assert.equal(result.status, 201, JSON.stringify(await result.json()));
+    const googleRequest = { url: 'https://rollon.com.tw/api/auth/google/callback?state=qa&code=qa', nextUrl: new URL('https://rollon.com.tw/api/auth/google/callback?state=qa&code=qa'), cookies: { get: () => ({ value: JSON.stringify({ state: 'qa', next: '/' }) }) } } as never;
+    assert.equal((await oauth.GET(googleRequest)).status, 307);
+    assert.equal(ids.length, 2);
+    for (const id of ids) {
+      uid = id; const current = await account(); assert(current);
+      assert.equal(current.plan, 'free'); assert.equal(current.trialPlan, 'pro'); assert.equal(current.trialPolicy, 'spark-14d-v1');
+      assert.equal(gate.getEffectivePlan(current as never), 'pro'); assert.equal(current.paypalSubscriptionId, null);
+      assert.equal(await db.aiAllowance.count({ where: { userId: id } }), 0);
+      const request = { ...body, requestId: randomUUID() };
+      const assessed = await diagnose.POST({ json: async () => request } as never);
+      assert.equal(assessed.status, 200, JSON.stringify(await assessed.json()));
+      const submit = { json: async () => ({ ...request, diagnosis, candidateCount: 5 }) } as never;
+      const generated = await generate.POST(submit), json = await generated.json();
+      assert.equal(generated.status, 201, JSON.stringify(json));
+      assert.equal(json.data.actions.length, 16); assert.equal(json.data.roadmap.milestones.length, 5);
+      assert(json.data.nextMoves.length > 0, 'A first priority task must be available');
+      assert.equal((await generate.POST(submit)).status, 200);
+      assert.equal(await db.actionPlan.count({ where: { userId: id } }), 1, 'Retry must not create duplicate roadmaps');
+      const opened = await flow.GET({ nextUrl: new URL('https://rollon.com.tw/api/action-plans/flow?planId=' + json.data.id) } as never);
+      assert.equal(opened.status, 200, JSON.stringify(await opened.json()));
+      assert.equal(await db.aiAllowance.count({ where: { userId: id } }), 0, 'No manual credits needed for roadmap');
+    }
+    const original = await db.user.findUniqueOrThrow({ where: { id: ids[1] } });
+    assert.equal((await oauth.GET(googleRequest)).status, 307);
+    const returning = await db.user.findUniqueOrThrow({ where: { id: ids[1] } });
+    assert.equal(returning.trialStartsAt!.toISOString(), original.trialStartsAt!.toISOString());
+    assert.equal(returning.trialEndsAt!.toISOString(), original.trialEndsAt!.toISOString());
+    assert.equal(ids.length, 2); assert.equal(diagnoses, 2);
+    await db.user.update({ where: { id: uid! }, data: { trialEndsAt: new Date(0) } });
+    assert.equal((await generate.POST({ json: async () => ({ ...body, diagnosis }) } as never)).status, 403);
+  } finally { await db.user.deleteMany({ where: { id: { in: ids } } }); await db.$disconnect(); }
 });

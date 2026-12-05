@@ -16,6 +16,7 @@ export type DiscoverySetup = z.infer<typeof discoverySetupSchema>;
 export const readDiscoverySetup = (value: unknown) => discoverySetupSchema.safeParse(value).data ?? null;
 
 export function newDiscoveryTrial(now = new Date()) {
+  if (process.env.STARTER_SPARK_TRIAL_ENABLED === "true") return { trialPolicy: "spark-14d-v1", trialPlan: "pro", trialStartsAt: now, trialEndsAt: new Date(now.getTime() + TRIAL_DAYS * 86_400_000) };
   if (process.env.DISCOVERY_TRIAL_ENABLED !== "true") return {};
   return { trialPolicy: DISCOVERY_POLICY, trialPlan: "pro", trialStartsAt: now, trialEndsAt: new Date(now.getTime() + TRIAL_DAYS * 86_400_000) };
 }
