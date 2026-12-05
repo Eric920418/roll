@@ -2,6 +2,8 @@
 
 已重現根因：原新註冊 `interviews-3-v1` 的 14 天試用刻意只開放三次訪談，`getEffectivePlan` 為 free，不能生成完整 roadmap；不是缺少 credit 的單一問題。新增可切換的 `STARTER_SPARK_TRIAL_ENABLED=true`：Email／Google 首次建立會員時共用既有註冊函式，自動建立 `spark-14d-v1`、SPARK（pro）、14 天試用。登入不重發或延長試用，期滿回到實際付費權益；即使全站 beta 開啟，也不將此試用升為 Enterprise。沿用 SPARK 原有用量限制與計費／錯誤顯示流程，不建立 PayPal 訂閱、不自動扣款、不授予 Business。舊會員方案、三次訪談資料、人工試用與付款資料均保留，不做資料庫批次覆寫。原 discovery 開關仍供回滾新註冊分群使用；已發放試用由既有日期持續計算。回歸新增新註冊試用權限、beta 不升權、到期撤權，以及 Email／Google 建號後直接生成 5 個里程碑／16 步並開啟今日任務；重送不重建、重新登入不延長。正式建號與 roadmap 驗收使用獨立 QA 帳號，不替真實會員改方案或發點；驗收涵蓋正式路由所需的 session cookie 回應、完整帳務欄位及原付費權益優先順序。免費方案中英文說明同步為 14 天 SPARK。驗證：原規則先重現新會員 effective plan 為 free；新增回歸先失敗再通過。隔離 PostgreSQL 全套 799 項通過、零失敗／跳過；`pnpm build`、範圍 ESLint 及 `git diff --check` 通過。
 
+正式驗收：`02833a4` 已於 Production Ready（`dpl_CVeBpxV5Zv2jLchs9XVyoKUiVJuh`），正式旗標已開啟。台灣時間 2026-12-05 21:17–21:18，透過公開 Email 註冊 API 建立唯一合成 QA 帳號，以真實會員 session 完成公司／需求／客戶假設表單，未經管理員或人工發點即取得 14 天 SPARK、AI remaining=150。Today's Priority 頁面正常載入，真實診斷 API ready，首次生成計畫 `cmxaftwsx000007lbh1n0g1kc` 具有 5 個里程碑、16 步、一項可執行優先任務，工作區 API 與正式頁面均能讀回。帳號始終 plan=free、trialPlan=pro、無 PayPal 訂閱或付款狀態；測試後以原刪帳 API 清除專用 QA 帳號，前後其他會員 User 記錄完整指紋相同。無寄信、搜尋公司或正式收款。Google 建號與重新登入不延長試用另由隔離真實路由回歸覆蓋。證據：`/tmp/nova-new-member-1205/live-result.json`，臨時 production 環境檔已移除。
+
 # 搜尋國家沿用任務表格（2026-12-05）
 
 任務已有可辨識的國家／全球市場時，公司搜尋直接沿用並顯示來源，不再要求重選；修改原表格會同步搜尋條件，舊本機搜尋草稿不能覆蓋原表格國家，仍保留手動買方描述及重試安全。未選或無法辨識國家的任務、獨立搜尋入口仍可選國家。下方地區欄明確改為選填城市／州，用來縮小已選市場，不需再填國家。無資料庫修改或付費搜尋。驗證：16 項搜尋與任務回歸測試通過，包含中英文、舊草稿國家覆蓋、修改表格後送單國家同步及保留重試識別碼；修改檔案 ESLint、`pnpm build` 與 `git diff --check` 通過。
