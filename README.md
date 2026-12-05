@@ -1,3 +1,11 @@
+# 既有受阻免費會員補發 SPARK 試用（2026-12-05）
+
+依本輪明確授權，已在正式資料庫補發 12 位既有免費會員的 14 天 SPARK 試用：9 位為原自動三次訪談試用，3 位從未取得試用；其中 9 位已完成 onboarding、3 位尚待完成，避免完成後再次卡住。條件為 plan=free、未生成過任何 action plan、無訂閱／創始付款／加購紀錄或付費快取、無 Roll On／推薦月權益／試用回饋延長；只納入原始自動訪談試用或完全無試用者。人工 Pro／Business／Enterprise 試用、新 SPARK 試用、曾生成 roadmap 與其他受保護會員均排除，沒有以 plan=free 單一欄位就批次發放。
+
+台灣時間 2026-12-05 21:31:03 起至 2026-12-19 21:31:03 止（正式 UTC 2026-12-05T13:31:03.200Z 至 2026-12-19T13:31:03.200Z）。先唯讀預覽，再在單一 Serializable 交易鎖定候選會員，以舊 updatedAt／試用欄位作條件更新，任一不符即整批回滾。只更新 trialPolicy=spark-14d-v1、trialPlan=pro、trialStartsAt、trialEndsAt 與自動 updatedAt；不改 plan、PayPal、密碼、會員資料、已存問卷／起步診斷／roadmap／訪談／錢包／付款紀錄，不直接發點或清零餘額。既有正常 SPARK 用量流程會依新的有效試用週期計算額度。
+
+驗證：正式讀回 12／12 皆有效 Pro，原到期邊界恢復 free；其餘 26 位 User 全欄位完全相同，受補發者其餘 User 欄位完全相同；交易內前後核對 83 個其他資料表的筆數與全列內容指紋相同（Setting 排除本批稽核紀錄）。原候選帳號無客戶對話紀錄，4 份既有起步表單／診斷完整保留，生成器可沿用回答。以固定唯一批次鍵重跑回 alreadyApplied，日期不延長。可回溯的最小原試用欄位與補發收據存在既有 Setting `membership.spark-backfill.2026-12-05`；本機驗證摘要 `/tmp/nova-existing-trial-1205/verified.json`。臨時環境檔及完整會員快照已移除；無 schema／程式變更、無寄信、無代會員生成 AI 或收款，正式權益立即生效，會員重新整理頁面後可用。
+
 # 新會員預設 SPARK 試用（2026-12-05）
 
 已重現根因：原新註冊 `interviews-3-v1` 的 14 天試用刻意只開放三次訪談，`getEffectivePlan` 為 free，不能生成完整 roadmap；不是缺少 credit 的單一問題。新增可切換的 `STARTER_SPARK_TRIAL_ENABLED=true`：Email／Google 首次建立會員時共用既有註冊函式，自動建立 `spark-14d-v1`、SPARK（pro）、14 天試用。登入不重發或延長試用，期滿回到實際付費權益；即使全站 beta 開啟，也不將此試用升為 Enterprise。沿用 SPARK 原有用量限制與計費／錯誤顯示流程，不建立 PayPal 訂閱、不自動扣款、不授予 Business。舊會員方案、三次訪談資料、人工試用與付款資料均保留，不做資料庫批次覆寫。原 discovery 開關仍供回滾新註冊分群使用；已發放試用由既有日期持續計算。回歸新增新註冊試用權限、beta 不升權、到期撤權，以及 Email／Google 建號後直接生成 5 個里程碑／16 步並開啟今日任務；重送不重建、重新登入不延長。正式建號與 roadmap 驗收使用獨立 QA 帳號，不替真實會員改方案或發點；驗收涵蓋正式路由所需的 session cookie 回應、完整帳務欄位及原付費權益優先順序。免費方案中英文說明同步為 14 天 SPARK。驗證：原規則先重現新會員 effective plan 為 free；新增回歸先失敗再通過。隔離 PostgreSQL 全套 799 項通過、零失敗／跳過；`pnpm build`、範圍 ESLint 及 `git diff --check` 通過。
